@@ -1,0 +1,3 @@
+# evil_within-nx: per-function share_registers audit overrides for non_volatile_as_local.
+[functions]
+"0x83419EA0" = { share_registers = true }  # cr0-cr7 r31 (KeBugCheck crash handler funclet)

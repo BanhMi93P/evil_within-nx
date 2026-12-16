@@ -203,9 +203,7 @@ class ContentManager {
   // The package file registered for 'data' (marketplace content only), if it is there; empty otherwise.
   std::filesystem::path PackageFileOf(const XCONTENT_AGGREGATE_DATA& data);
 
- private:
-  std::filesystem::path ResolvePackageRoot(uint64_t xuid, XContentType content_type,
-                                           uint32_t title_id = -1);
+  const std::filesystem::path& root_path() const { return root_path_; }
   std::filesystem::path ResolvePackagePath(uint64_t xuid, const XCONTENT_AGGREGATE_DATA& data);
   std::filesystem::path ResolvePackageHeaderPath(const std::string_view file_name, uint64_t xuid,
                                                  uint32_t title_id,
@@ -216,6 +214,10 @@ class ContentManager {
   bool IsPackagePathOpen(const std::filesystem::path& package_path);
   void PutBackInterrupted(const std::filesystem::path& package_path);
   void PutBackInterruptedUnder(const std::filesystem::path& package_root);
+
+ private:
+  std::filesystem::path ResolvePackageRoot(uint64_t xuid, XContentType content_type,
+                                           uint32_t title_id = -1);
 
   std::unordered_map<string::string_key_case, ContentPackage*,
                      string::string_key_case::Hash>::iterator

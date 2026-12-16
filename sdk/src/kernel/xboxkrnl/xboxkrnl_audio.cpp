@@ -21,6 +21,7 @@
 #include <rex/types.h>
 #include <rex/runtime.h>
 #include <rex/system/kernel_state.h>
+#include <rex/system/xthread.h>
 #include <rex/system/xtypes.h>
 #include <rex/sys_counters.h>
 
@@ -264,7 +265,28 @@ u32 XAudioUnregisterRenderDriverClient_entry(mapped_void driver_ptr) {
   return X_ERROR_SUCCESS;
 }
 
+#if REX_PLATFORM_SWITCH
+extern "C" bool RexSwitchMoveCurrentThreadToSystemCore(int priority);
+extern "C" int RexSwitchSystemCoreMixerPriority(void);
+extern "C" void RexSwitchSetCurrentThreadPriority(int priority);
+#endif
+
 u32 XAudioSubmitRenderDriverFrame_entry(mapped_void driver_ptr, mapped_void samples_ptr) {
+#if REX_PLATFORM_SWITCH
+  thread_local bool audio_thread_promoted = false;
+  if (!audio_thread_promoted) {
+    audio_thread_promoted = true;
+    if (auto* cur = rex::system::XThread::GetCurrentThread(); cur && cur->is_guest_thread() && !cur->main_thread()) {
+      const int prio = RexSwitchSystemCoreMixerPriority();
+      if (RexSwitchMoveCurrentThreadToSystemCore(prio)) {
+        REXLOG_INFO("[audio] promoted XAudio submit thread {:08X} to system core prio 0x{:X}", cur->thread_id(), prio);
+      } else if (prio >= 0) {
+        RexSwitchSetCurrentThreadPriority(prio);
+        REXLOG_INFO("[audio] elevated XAudio submit thread {:08X} to prio 0x{:X}", cur->thread_id(), prio);
+      }
+    }
+  }
+#endif
   assert_true((driver_ptr.guest_address() & 0xFFFF0000) == 0x41550000);
 
   static uint32_t submit_krnl_count = 0;

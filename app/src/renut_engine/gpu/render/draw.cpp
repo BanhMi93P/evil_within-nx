@@ -25820,14 +25820,259 @@ bool SkipLevelResolveOnHost(u32 level) {
 }
 uint64_t g_level_resolve_copies = 0;
 
+struct FeedbackReadback {
+  u32 guest_pa;
+  u32 slice_bytes;
+  u32 offset;
+  u32 row_bytes;
+  plume::RenderFormat host_format;
+  u32 dest_x, dest_y;
+  u32 guest_w, guest_h;
+  u32 host_w, host_h;
+  u32 pitch_texels;
+  u32 endian;
+  u32 swizzle;
+  bool tiled;
+};
+constexpr u32 kFeedbackReadbackBufferBytes = 512u * 1024u;
+std::vector<FeedbackReadback> g_feedback_readbacks[kFramesInFlight];
+plume::RenderBuffer *g_feedback_readback_buffer[kFramesInFlight] = {};
+u32 g_feedback_readback_used[kFramesInFlight] = {};
+uint64_t g_feedback_readbacks_done = 0;
+
+float HalfToFloat(u16 h) {
+  const u32 sign = u32(h & 0x8000u) << 16;
+  const u32 exp = (h >> 10) & 0x1Fu;
+  const u32 mant = h & 0x3FFu;
+  u32 f = 0;
+  if (exp == 0) {
+    if (mant != 0) {
+      int e = -14;
+      u32 m = mant;
+      while ((m & 0x400u) == 0) {
+        m <<= 1;
+        --e;
+      }
+      m &= 0x3FFu;
+      f = sign | (u32(e + 127) << 23) | (m << 13);
+    } else {
+      f = sign;
+    }
+  } else if (exp == 31) {
+    return 0.0f;
+  } else {
+    f = sign | ((exp + 112u) << 23) | (mant << 13);
+  }
+  float out;
+  std::memcpy(&out, &f, 4);
+  return out;
+}
+
+uint8_t FloatToUnorm8(float v) {
+  if (!(v > 0.0f))
+    return 0u;
+  if (v >= 1.0f)
+    return 255u;
+  return uint8_t(v * 255.0f + 0.5f);
+}
+
+bool FeedbackReadbackDestination(const HostTexture *dest) {
+  return banjo::renut_gpu::ResolveReadbackOn() && dest && dest->width == 160 && dest->height == 64 &&
+         dest->guest_format == GpuTextureFormat::Fmt8_8_8_8 &&
+         dest->host_format == plume::RenderFormat::R16G16B16A16_FLOAT;
+}
+
+void QueueFeedbackReadbackLocked(VideoState &s, HostTexture *dest, const ClearRect &src, i32 dest_x, i32 dest_y,
+                                 const d3d::TextureFetchConstant *dest_format, u32 dest_texture_va) {
+  if (!dest->texture || !dest->base_page || src.x2 <= src.x1 || src.y2 <= src.y1)
+    return;
+  const d3d::TextureFetchConstant *hdr = dest_format;
+  if (!hdr) {
+    const auto *tex = GuestPtr<const d3d::BaseTexture>(dest_texture_va);
+    if (!tex)
+      return;
+    hdr = &tex->Format;
+  }
+  const TextureFetch fetch = TextureFetch::FromHeader(*hdr);
+  const TextureLevelLayout layout = GetTextureLevelLayout(fetch, 0);
+  if (!layout.page)
+    return;
+
+  const u32 gx = u32(std::max<i32>(0, dest_x));
+  const u32 gy = u32(std::max<i32>(0, dest_y));
+  if (gx >= dest->width || gy >= dest->height)
+    return;
+  const u32 gw = std::min<u32>(u32(src.x2 - src.x1), dest->width - gx);
+  const u32 gh = std::min<u32>(u32(src.y2 - src.y1), dest->height - gy);
+  if (gw == 0 || gh == 0)
+    return;
+
+  const u32 hx = u32(std::max<i32>(0, dest->scale.Coord(dest_x)));
+  const u32 hy = u32(std::max<i32>(0, dest->scale.Coord(dest_y)));
+  if (hx >= dest->alloc_width || hy >= dest->alloc_height)
+    return;
+  const u32 hw = std::min<u32>(u32(dest->scale.Size(i32(gw))), dest->alloc_width - hx);
+  const u32 hh = std::min<u32>(u32(dest->scale.Size(i32(gh))), dest->alloc_height - hy);
+  if (hw == 0 || hh == 0)
+    return;
+
+  const u32 bpp_host = (dest->host_format == plume::RenderFormat::R16G16B16A16_FLOAT ||
+                        dest->host_format == plume::RenderFormat::R16G16B16A16_UNORM)
+                           ? 8u
+                           : 4u;
+  const u32 row_bytes = (hw * bpp_host + 255u) & ~255u;
+  const u32 row_texels = row_bytes / bpp_host;
+  const u32 copy_bytes = row_bytes * hh;
+  const u32 offset = (g_feedback_readback_used[s.frame] + 511u) & ~511u;
+  if (offset + copy_bytes > kFeedbackReadbackBufferBytes)
+    return;
+
+  plume::RenderBuffer *&buf = g_feedback_readback_buffer[s.frame];
+  if (!buf)
+    buf = s.device->createBuffer(plume::RenderBufferDesc::ReadbackBuffer(kFeedbackReadbackBufferBytes)).release();
+  if (!buf)
+    return;
+
+  TransitionTextureLocked(dest, plume::RenderTextureLayout::COPY_SOURCE);
+  const plume::RenderBox box(int32_t(hx), int32_t(hy), int32_t(hx + hw), int32_t(hy + hh));
+  s.command_list->copyTextureRegion(
+      plume::RenderTextureCopyLocation::PlacedFootprint(buf, dest->host_format, hw, hh, 1, row_texels, offset),
+      plume::RenderTextureCopyLocation::Subresource(dest->texture.get()), 0, 0, 0, &box);
+  TransitionTextureLocked(dest, plume::RenderTextureLayout::SHADER_READ);
+  g_bound.framebuffer = nullptr;
+
+  g_feedback_readbacks[s.frame].push_back({
+      (layout.page << 12) + layout.offset,
+      layout.slice_bytes,
+      offset,
+      row_bytes,
+      dest->host_format,
+      gx,
+      gy,
+      gw,
+      gh,
+      hw,
+      hh,
+      layout.pitch_texels,
+      fetch.Endian(),
+      fetch.Swizzle(),
+      fetch.Tiled(),
+  });
+  g_feedback_readback_used[s.frame] = offset + copy_bytes;
+}
+
+void CompleteFeedbackReadbacksLocked(uint32_t slot) {
+  std::vector<FeedbackReadback> &fblist = g_feedback_readbacks[slot];
+  if (fblist.empty())
+    return;
+  plume::RenderBuffer *buffer = g_feedback_readback_buffer[slot];
+  const u32 used = g_feedback_readback_used[slot];
+  const plume::RenderRange range(0, used);
+  if (const auto *data = (buffer && used) ? static_cast<const u8 *>(buffer->map(0, &range)) : nullptr) {
+    for (const FeedbackReadback &r : fblist) {
+      u8 *guest = GuestPhysicalPtr<u8>(r.guest_pa);
+      if (!guest)
+        continue;
+      const bool is_16 = (r.host_format == plume::RenderFormat::R16G16B16A16_FLOAT ||
+                          r.host_format == plume::RenderFormat::R16G16B16A16_UNORM);
+      const u32 bpp_host = is_16 ? 8u : 4u;
+      const bool bgra = (r.swizzle & 7u) == 2u;
+      u32 non_zero = 0;
+      u32 first_nz_word = 0;
+      for (u32 gy = 0; gy < r.guest_h; ++gy) {
+        const u32 hy = std::min(r.host_h - 1, gy * r.host_h / r.guest_h);
+        const u8 *row_ptr = data + r.offset + size_t(hy) * r.row_bytes;
+        const u32 y = r.dest_y + gy;
+        for (u32 gx = 0; gx < r.guest_w; ++gx) {
+          const u32 hx = std::min(r.host_w - 1, gx * r.host_w / r.guest_w);
+          const u8 *p = row_ptr + size_t(hx) * bpp_host;
+          uint8_t cr = 0, cg = 0, cb = 0, ca = 0;
+          if (r.host_format == plume::RenderFormat::R16G16B16A16_FLOAT) {
+            u16 c[4];
+            std::memcpy(c, p, 8);
+            cr = FloatToUnorm8(HalfToFloat(c[0]));
+            cg = FloatToUnorm8(HalfToFloat(c[1]));
+            cb = FloatToUnorm8(HalfToFloat(c[2]));
+            ca = FloatToUnorm8(HalfToFloat(c[3]));
+          } else if (r.host_format == plume::RenderFormat::R16G16B16A16_UNORM) {
+            u16 c[4];
+            std::memcpy(c, p, 8);
+            cr = uint8_t((u32(c[0]) * 255u + 32767u) / 65535u);
+            cg = uint8_t((u32(c[1]) * 255u + 32767u) / 65535u);
+            cb = uint8_t((u32(c[2]) * 255u + 32767u) / 65535u);
+            ca = uint8_t((u32(c[3]) * 255u + 32767u) / 65535u);
+          } else if (r.host_format == plume::RenderFormat::B8G8R8A8_UNORM) {
+            cb = p[0];
+            cg = p[1];
+            cr = p[2];
+            ca = p[3];
+          } else {
+            cr = p[0];
+            cg = p[1];
+            cb = p[2];
+            ca = p[3];
+          }
+
+          u32 word = bgra ? (u32(cb) | (u32(cg) << 8) | (u32(cr) << 16) | (u32(ca) << 24))
+                          : (u32(cr) | (u32(cg) << 8) | (u32(cb) << 16) | (u32(ca) << 24));
+          switch (r.endian) {
+          case 1:
+            word = ((word & 0x00FF00FFu) << 8) | ((word & 0xFF00FF00u) >> 8);
+            break;
+          case 2:
+            word = __builtin_bswap32(word);
+            break;
+          case 3:
+            word = (word >> 16) | (word << 16);
+            break;
+          default:
+            break;
+          }
+          if ((cr | cg | cb | ca) != 0) {
+            if (!non_zero)
+              first_nz_word = word;
+            ++non_zero;
+          }
+          const u32 x = r.dest_x + gx;
+          if (r.tiled) {
+            const u32 off = TiledOffset2D(x, y, r.pitch_texels, 2);
+            if (off + 4 <= r.slice_bytes)
+              std::memcpy(guest + off, &word, 4);
+          } else {
+            const u32 off = (y * r.pitch_texels + x) * 4;
+            if (off + 4 <= r.slice_bytes)
+              std::memcpy(guest + off, &word, 4);
+          }
+        }
+      }
+      rex::memory::MarkStoreCardsAt(StoreCards(), 0xA0000000u + (r.guest_pa & 0x1FFFFFFFu), r.slice_bytes);
+      if (g_feedback_readbacks_done < 3) {
+        RGPU_INFO("[renut] feedback readback {}: guest={:08X} ({}x{}@{},{}) hostFmt={} tiled={} end={} swz={:03X} pitch={} nz={} sample={:08X}",
+                  g_feedback_readbacks_done + 1, r.guest_pa, r.guest_w, r.guest_h, r.dest_x, r.dest_y,
+                  int(r.host_format), r.tiled, r.endian, r.swizzle, r.pitch_texels, non_zero, first_nz_word);
+      }
+      ++g_feedback_readbacks_done;
+    }
+    buffer->unmap();
+  }
+  fblist.clear();
+  g_feedback_readback_used[slot] = 0;
+}
+
 bool ReadbackDestination(const HostTexture *dest) {
   return banjo::renut_gpu::ResolveReadbackOn() && dest && dest->width == 1 && dest->height == 1 &&
          dest->host_format == plume::RenderFormat::R32_FLOAT;
 }
 
-void QueueResolveReadbackLocked(VideoState &s, HostTexture *dest, uint32_t slice, uint32_t z, u32 level) {
+void QueueResolveReadbackLocked(VideoState &s, HostTexture *dest, uint32_t slice, uint32_t z, u32 level,
+                                const ClearRect &src, i32 dest_x, i32 dest_y,
+                                const d3d::TextureFetchConstant *dest_format, u32 dest_texture_va) {
   if (!slice && !z && !level && SmallReadbackDestination(dest)) {  // ssasr-nx (2026-11-28)
     QueueSmallReadbackLocked(s, dest);
+    return;
+  }
+  if (!slice && !z && !level && FeedbackReadbackDestination(dest)) {
+    QueueFeedbackReadbackLocked(s, dest, src, dest_x, dest_y, dest_format, dest_texture_va);
     return;
   }
   if (!ReadbackDestination(dest) || !dest->texture || slice || z || level || !dest->base_page)
@@ -25897,6 +26142,7 @@ void QueueResolveReadbackLocked(VideoState &s, HostTexture *dest, uint32_t slice
 void CompleteResolveReadbacksLocked(uint32_t slot) {
   CompleteSmallReadbacksLocked(slot);  // ssasr-nx (2026-11-28)
   CompleteLevelReadbacksLocked(slot);  // port 626 (nier_resolve_level_readback)
+  CompleteFeedbackReadbacksLocked(slot);
   std::vector<ResolveReadback> &list = g_resolve_readbacks[slot];
   if (list.empty())
     return;
@@ -27375,8 +27621,7 @@ void ClearTargets(const Targets &t, u32 flags, const plume::RenderRect &rect, co
     const uint64_t prev_bound_serial = alias->bound_serial;
     if (alias_rect.right <= alias_rect.left || alias_rect.bottom <= alias_rect.top || !BindTargets(a))
       continue;
-    if (aliases_32bpp)
-      alias->bound_serial = prev_bound_serial;  // asura-nx: a clear's bind is no draw (halo3-nx's latest view)
+    alias->bound_serial = prev_bound_serial;
     const plume::RenderRect alias_host = ScaleRect(alias_rect, a.scale);
     ++alias->writes;  // banjo-nx (banjo_renut_resolve_skip)
     NoteSiblingClear(*alias, alias_host);  // vivapinata-nx (2026-11-11, vivapinata_resolve_from_sibling)
@@ -31456,7 +31701,8 @@ static void ResolveTargetsLockedImpl(const u32 *targets, u32 flags, const ClearR
         if (!(slice == 0 && z == 0 &&
               detail::QueueLevelReadbackLocked(s, surface, dest, dest_texture_va, rect, u32(src.x2 - src.x1),
                                                u32(src.y2 - src.y1), u32(dest_x), u32(dest_y), dest_level)))
-          detail::QueueResolveReadbackLocked(s, dest, slice, z, dest_level);  // sasrt-nx (2026-10-30)
+          detail::QueueResolveReadbackLocked(s, dest, slice, z, dest_level, src, dest_x, dest_y, dest_format,
+                                             dest_texture_va);  // sasrt-nx (2026-10-30)
         if (dest->extra_levels && LazyResolveMipsOn()) {
           // banjo-nx (2026-10-28, banjo_renut_lazy_resolve_mips; from sa2-nx): made where they are read
           // (FlushResolveMipsLocked), or before level 0 is written another way. Every way a draw takes a texture's words

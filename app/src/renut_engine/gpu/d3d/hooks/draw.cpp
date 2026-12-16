@@ -654,20 +654,7 @@ void D3DDevice_SetPixelShader_hook(u32 device, u32 shader) {
 
 } // namespace
 
-BANJO_RENUT_HOOK(sub_824D9D08, D3DDevice_DrawVertices_hook);  // D3DDevice_DrawVertices  // katamari-nx: N&B sub_821FB880, signature 0.90 (next 0.77)
-BANJO_RENUT_HOOK(sub_824DA0F0, D3DDevice_DrawIndexedVertices_hook);  // D3DDevice_DrawIndexedVertices  // katamari-nx: N&B sub_8263F358, signature 0.87 (next 0.78)
-BANJO_RENUT_HOOK(sub_824DA9C0, D3DDevice_DrawIndexedTessellatedVertices_hook);  // D3DDevice_DrawIndexedTessellatedVertices  // katamari-nx: N&B sub_821FF958, signature 0.86 (next 0.65)
-BANJO_RENUT_HOOK(sub_824D9758, D3DDevice_DrawVerticesUP_hook);  // D3DDevice_DrawVerticesUP  // katamari-nx: N&B sub_821FD698, D3DDevice_DrawVerticesUP: BeginVertices-style reserve, reads VerticesRingEnd +13428 (N&B +13444) and the flags +10940; sig 0.69/0.55
-BANJO_RENUT_UNHOOKED_HOOK(sub_8263F2B8, D3DDevice_DrawIndexedVerticesUP_hook);  // D3DDevice_DrawIndexedVerticesUP  // katamari-nx: not hooked (D3DDevice_DrawIndexedVerticesUP: no counterpart found (sig 0.32))
-BANJO_RENUT_HOOK(sub_824D92B8, D3DDevice_BeginVertices_hook);  // D3DDevice_BeginVertices  // katamari-nx: N&B sub_821FBD30, signature 0.87 (next 0.70)
-// asura-nx: HRESULT D3DDevice_BeginIndexedVertices(D3DDevice*, D3DPRIMITIVETYPE, INT BaseVertexIndex, UINT NumVertices,
-//     UINT IndexCount, D3DFORMAT IndexDataFormat, UINT VertexStreamZeroStride, void **ppIndexData, void **ppVertexData):
-// r3-r10 and the ninth argument at sp+84. The vertices and the indices go to the device's scratch (indices after the
-// vertices, 16-byte aligned) and the draw is deferred like BeginVertices'; the inline end is EndIndexedVertices.
-// Katamari's XDK: not found here. A port binds it at its address with BANJO_RENUT_HOOK_RAW (asura-nx: sub_82999080).
-// (Unlike BeginVertices, asura-nx's form does not record into a command buffer being recorded.)
-// deadpool-nx (8c90b5ca): its BeginIndexedVertices recorded a draw inside a command buffer being recorded, as
-// BeginVertices does here (RecordDeferredDraw, its indices copied at the device's next hooked call with its vertices).
+// Keep deadpool_begin_indexed_record and sub_BeginIndexedVertices from upstream while wiring TEW raw draw/clear/resolve hooks.
 REXCVAR_DEFINE_BOOL(deadpool_begin_indexed_record, true, "Banjo/Enhancements",
                     "deadpool-nx: a BeginIndexedVertices draw (a port that binds the hook) made while the device records "
                     "a command buffer goes into that buffer, as BeginVertices' does. false: queued at once, as "
@@ -732,24 +719,93 @@ BANJO_RENUT_UNHOOKED_HOOK_RAW(sub_BeginIndexedVertices) {
     FlushDeferredVertices(device);
   ctx.r3.u64 = 0;
 }
-BANJO_RENUT_HOOK(sub_824F3248, D3DDevice_ClearF_hook);  // D3DDevice_ClearF  // katamari-nx: N&B sub_8224F110, D3DDevice_ClearF: sig 0.71/0.40; reads the targets +12432.. and tiling surfaces +12720.. as N&B +12448 / +12736
-BANJO_RENUT_HOOK(sub_824F3370, D3DDevice_Clear_hook);  // D3DDevice_Clear  // katamari-nx: N&B sub_8224F238, signature 0.84 (next 0.36)
-BANJO_RENUT_HOOK(sub_824F12B8, D3DDevice_Resolve_hook);  // D3DDevice_Resolve  // katamari-nx: N&B sub_821FC7A0, signature 0.78 (next 0.33)
-BANJO_RENUT_UNHOOKED_HOOK_SHARED(sub_82246798, D3DDevice_BeginTiling_hook);  // D3DDevice_BeginTiling: N&B's update form, see below
-BANJO_RENUT_UNHOOKED_HOOK(sub_821E17C0, D3DDevice_EndTiling_hook);  // D3DDevice_EndTiling: N&B's update form, see below
-// katamari-nx (2026-10-30): XDK 2.0.5632's BeginTiling (sub_824EFBC8: it stores the count at TileCount +0x31C4 and
-// the targets at TilingSurfaces +0x31B0, where the zones put N&B's fields; the game calls it at 0x8271E62C) and
-// EndTiling (sub_824F0150: sig 0.66/0.36, resolves through Resolve sub_824F12B8; called at 0x8272F2E0..0x8272F384),
-// with their full arguments read from the registers (the float argument takes r8's place: ClearStencil is r9).
-BANJO_RENUT_HOOK_RAW(sub_824EFBC8) {
-  BeginTilingImpl(ctx.r3.u32, ctx.r5.u32, ctx.r6.u32, ctx.r7.u32, ctx.r4.u32, float(ctx.f1.f64), ctx.r9.u32);
+
+// ---------------------------------------------------------------------------
+// TEW (XDK 2.0.21256.16384 D3D9LTCG) draw, ClearF & Resolve hooks
+// ---------------------------------------------------------------------------
+
+namespace {
+
+void QueueHostClear(u32 device, u32 flags, const ClearRect *rect, const float color[4], float z,
+                    u32 stencil) {
+  if (IsRecordingCommandBuffer(device))
+    RecordClear(device, flags, rect, color, z, stencil);
+  else if (Active())
+    QueueClear(device, flags, rect, color, z, stencil);
 }
-BANJO_RENUT_HOOK_RAW(sub_824F0150) {
-  ctx.r3.u64 = EndTilingImpl(ctx.r3.u32, true, ctx.r4.u32, ctx.r5.u32, ctx.r6.u32, ctx.r7.u32, float(ctx.f1.f64),
-                             ctx.r9.u32, ctx.r10.u32);
+
+void QueueHostResolve(u32 device, u32 flags, const ClearRect *rect, u32 dest_texture, i32 dest_x,
+                      i32 dest_y, u32 dest_level, u32 dest_slice, u32 color_va, float clear_z,
+                      u32 clear_stencil) {
+  float color[4] = {0, 0, 0, 0};
+  const bool has_color = color_va && ReadVector4(color_va, color);
+  if (IsRecordingCommandBuffer(device)) {
+    RecordResolve(device, flags, rect, dest_texture, dest_x, dest_y, dest_level, dest_slice,
+                  has_color ? color : nullptr, clear_z, clear_stencil);
+  } else if (Active()) {
+    QueueResolve(device, flags, rect, dest_texture, dest_x, dest_y, dest_level, dest_slice,
+                 has_color ? color : nullptr, clear_z, clear_stencil);
+  }
 }
-BANJO_RENUT_UNHOOKED_HOOK_SHARED(sub_82237FE8, D3DDevice_BeginExport_hook);  // D3DDevice_BeginExport  // katamari-nx: not hooked (D3DDevice_BeginExport: XDK 2.0.5632 has no memexport functions (as feedingfrenzy2-nx found for 6534))
-BANJO_RENUT_UNHOOKED_HOOK_SHARED(sub_82237D80, D3DDevice_EndExport_hook);  // D3DDevice_EndExport  // katamari-nx: not hooked (D3DDevice_EndExport: as above)
-BANJO_RENUT_HOOK(sub_824E9428, D3DDevice_Present_hook);  // D3DDevice_Present  // katamari-nx: N&B sub_826352B8, D3DDevice_Present: SynchronizeToPresentationInterval sub_824E89E8, Resolve sub_824F12B8, KickOff sub_824E0298, then Swap sub_824E8E90; sig 0.43/0.26
-BANJO_RENUT_HOOK(sub_824D4930, D3DDevice_SetVertexShader_hook);  // D3DDevice_SetVertexShader  // katamari-nx: N&B sub_821F90D8, signature 0.87 (next 0.75)
-BANJO_RENUT_HOOK(sub_824D4630, D3DDevice_SetPixelShader_hook);  // D3DDevice_SetPixelShader  // katamari-nx: N&B sub_821F58A8, signature 0.85 (next 0.73)
+
+[[maybe_unused]] static void UnusedKatamariDrawReferences() {
+  (void)&D3DDevice_DrawIndexedTessellatedVertices_hook;
+  (void)&D3DDevice_DrawVerticesUP_hook;
+  (void)&D3DDevice_DrawIndexedVerticesUP_hook;
+  (void)&D3DDevice_BeginVertices_hook;
+  (void)&D3DDevice_ClearF_hook;
+  (void)&D3DDevice_Clear_hook;
+  (void)&D3DDevice_Resolve_hook;
+  (void)&D3DDevice_BeginTiling_hook;
+  (void)&D3DDevice_EndTiling_hook;
+  (void)&BeginTilingImpl;
+  (void)&EndTilingImpl;
+  (void)&D3DDevice_BeginExport_hook;
+  (void)&D3DDevice_EndExport_hook;
+  (void)&D3DDevice_Present_hook;
+  (void)&D3DDevice_SetVertexShader_hook;
+  (void)&D3DDevice_SetPixelShader_hook;
+  (void)&StoreU32;
+}
+
+}  // namespace
+
+// D3DDevice_DrawVertices [sub_826F4CC8]: LTCG folded PrimitiveType = D3DPT_QUADLIST (13).
+BANJO_RENUT_HOOK_RAW(sub_826F4CC8) {
+  D3DDevice_DrawVertices_hook(ctx.r3.u32, 13u, ctx.r4.u32, ctx.r5.u32);
+}
+
+// D3DDevice_DrawIndexedVertices [sub_826F5090]: LTCG folded BaseVertexIndex = 0.
+BANJO_RENUT_HOOK_RAW(sub_826F5090) {
+  D3DDevice_DrawIndexedVertices_hook(ctx.r3.u32, ctx.r4.u32, 0, ctx.r5.u32, ctx.r6.u32);
+}
+
+// D3D::ClearF [sub_826F9F18]: LTCG folded Z = 0.0f; Stencil is in r7.
+BANJO_RENUT_HOOK_RAW(sub_826F9F18) {
+  const u32 device = ctx.r3.u32, flags = ctx.r4.u32, rect_va = ctx.r5.u32, color_va = ctx.r6.u32;
+  ClearRect rect{};
+  const bool has_rect = rect_va && ReadRect(rect_va, rect);
+  float color[4] = {0, 0, 0, 0};
+  if (color_va)
+    ReadVector4(color_va, color);
+  QueueHostClear(device, flags, has_rect ? &rect : nullptr, color, 0.0f, ctx.r7.u32);
+  ::banjo::renut_gpu::PreservedNonVolatiles keep(ctx);
+  __imp__sub_826F9F18(ctx, base);
+}
+
+// D3DDevice_Resolve [sub_826EF2C0]: LTCG folded ClearColor = 0, ClearZ = 0.0f, ClearStencil = 0.
+BANJO_RENUT_HOOK_RAW(sub_826EF2C0) {
+  const u32 device = ctx.r3.u32, flags = ctx.r4.u32, rect_va = ctx.r5.u32, dest_texture = ctx.r6.u32;
+  const u32 point_va = ctx.r7.u32, dest_level = ctx.r8.u32, dest_slice = ctx.r9.u32;
+  ClearRect rect{};
+  const bool has_rect = rect_va && ReadRect(rect_va, rect);
+  i32 dest_x = 0, dest_y = 0;
+  if (const auto *p = point_va ? GuestPtr<const be_u32>(point_va) : nullptr) {
+    dest_x = i32(u32(p[0]));
+    dest_y = i32(u32(p[1]));
+  }
+  QueueHostResolve(device, flags, has_rect ? &rect : nullptr, dest_texture, dest_x, dest_y,
+                   dest_level, dest_slice, 0, 0.0f, 0);
+  ::banjo::renut_gpu::PreservedNonVolatiles keep(ctx);
+  __imp__sub_826EF2C0(ctx, base);
+}

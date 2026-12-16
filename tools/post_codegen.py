@@ -293,7 +293,7 @@ def main():
     run(tool('fp_sign_ops.py'), '--gen', gen)
     run(tool('leaf_dead_stores.py'), '--gen', gen, '--image', IMAGE)
     run(tool('single_floats.py'), '--gen', gen)
-    run(tool('inline_memcalls.py'), '--gen', gen)
+    run(tool('inline_memcalls.py'), '--gen', gen, '--memcpy', '833F9750', '--memset', '833F9C80')
     run(tool('vec_unaligned_stores.py'), '--gen', gen)
     # blur-nx (2026-11-11): stvewx / stvehx lanes read from the register, not stored to the stack and loaded back (the
     # A57 cannot forward the wider store; sdk/include/rex/ppc/vec_lane.h, checked on the device by the forms
@@ -599,6 +599,8 @@ def keep_unchanged_times(gen):
     inputs = [os.path.join(os.path.dirname(gen), 'renut_config.toml'), game_xex(),  # port 412
               os.path.join(os.path.dirname(gen), 'config', 'renut_funcs.toml'),
               os.path.join(os.path.dirname(gen), 'config', 'renut_hooks.toml'),
+              os.path.join(os.path.dirname(gen), 'overrides.toml'),
+              os.path.join(os.path.dirname(gen), 'perf_overrides.toml'),
               os.path.join(os.environ.get('REXSDK_DIR', os.path.join(ROOT, 'sdk')), 'out', 'win-amd64', 'rexglue.exe')]
     floor = max([os.stat(p).st_mtime_ns for p in inputs if os.path.isfile(p)] or [0])
     paths = []

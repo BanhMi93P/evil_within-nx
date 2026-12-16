@@ -3135,4 +3135,19 @@ template <class S>
 
 }  // namespace n_82265C08
 
+// The Evil Within XDK CRT memcpy (sub_833F9750) and memset (sub_833F9C80): identical contracts to n_82C111C0 / n_82C116F0.
+namespace n_833F9750 {
+template <class S>
+[[gnu::always_inline]] inline bool Native(PPCContext& __restrict ctx, uint8_t* base, S& s) {
+  return n_82C111C0::Native(ctx, base, s);
+}
+}  // namespace n_833F9750
+
+namespace n_833F9C80 {
+template <class S>
+[[gnu::always_inline]] inline bool Native(PPCContext& __restrict ctx, uint8_t* base, S& s) {
+  return n_82C116F0::Native(ctx, base, s);
+}
+}  // namespace n_833F9C80
+
 }  // namespace banjo::hand

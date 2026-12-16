@@ -798,7 +798,9 @@ void ShaderRecompiler::recompile(const TextureFetchInstruction& instr, bool bicu
     textureFetchMask |= 1u << (instr.constIndex & 31);
     if (instr.dimension == TextureDimension::TextureCube)
         hasCubeFetch = true;  // vivapinata-nx (2026-11-03): see CUBE_OP_PLACEHOLDER
-    if (!isPixelShader && instr.opcode != FetchOpcode::SetTextureLod && instr.dstRegister == 0)
+    if (!isPixelShader && instr.opcode != FetchOpcode::SetTextureLod &&
+        instr.opcode != FetchOpcode::SetTextureGradientsHorz &&
+        instr.opcode != FetchOpcode::SetTextureGradientsVert && instr.dstRegister == 0)
         vertexIndexOverwritten = true;  // see recompile(const AluInstruction&)
     // vivapinata-nx (2026-11-03, census): a fetch that names its own filters (3: as the fetch constant says). The host's sampler
     // comes from the fetch constant alone, so this says which shaders that gets wrong.
@@ -818,6 +820,59 @@ void ShaderRecompiler::recompile(const TextureFetchInstruction& instr, bool bicu
         if (instr.isPredicated)
             print("if ({}p0) ", instr.predCondition ? "" : "!");
         println("lod = r{}.{};", instr.srcRegister, SWIZZLES[instr.srcSwizzle & 0x3]);
+        return;
+    }
+
+    // setGradientsH / setGradientsV store explicit H/V gradients for useRegGradients fetches.
+    if (instr.opcode == FetchOpcode::SetTextureGradientsHorz || instr.opcode == FetchOpcode::SetTextureGradientsVert)
+    {
+        indent();
+        if (instr.isPredicated)
+            print("if ({}p0) ", instr.predCondition ? "" : "!");
+        print("{} = r{}.", instr.opcode == FetchOpcode::SetTextureGradientsHorz ? "gradH" : "gradV", instr.srcRegister);
+        for (size_t i = 0; i < 3; i++)
+            out += SWIZZLES[(instr.srcSwizzle >> (i * 2)) & 0x3];
+        out += ";\n";
+        return;
+    }
+
+    // getGradients computes coarse screen-space derivatives of a 2D coordinate: (ddx(u), ddy(u), ddx(v), ddy(v)).
+    if (instr.opcode == FetchOpcode::GetTextureGradients)
+    {
+        if (!isPixelShader)
+            return;
+        if (instr.isPredicated)
+        {
+            indent();
+            println("if ({}p0)", instr.predCondition ? "" : "!");
+            indent();
+            out += "{\n";
+            ++indentation;
+        }
+        bool writesChannel = false;
+        for (size_t i = 0; i < 4; i++)
+        {
+            const auto swz = getDestSwizzle(instr.dstSwizzle, i);
+            if (swz >= FetchDestinationSwizzle::X && swz <= FetchDestinationSwizzle::W)
+                writesChannel = true;
+        }
+        if (writesChannel)
+        {
+            indent();
+            print("r{}.", instr.dstRegister);
+            printDstSwizzle(instr.dstSwizzle, false);
+            print(" = getGradients2D(r{}.{}{}).", instr.srcRegister,
+                SWIZZLES[instr.srcSwizzle & 0x3], SWIZZLES[(instr.srcSwizzle >> 2) & 0x3]);
+            printDstSwizzle(instr.dstSwizzle, true);
+            out += ";\n";
+        }
+        printDstSwizzle01(instr.dstRegister, instr.dstSwizzle);
+        if (instr.isPredicated)
+        {
+            --indentation;
+            indent();
+            out += "}\n";
+        }
         return;
     }
 #endif
@@ -972,14 +1027,17 @@ void ShaderRecompiler::recompile(const TextureFetchInstruction& instr, bool bicu
     static const bool xenosLod = [] { const char* v = std::getenv("RENUT_RECOMP_XENOS_LOD"); return !(v && v[0] == '0'); }();
     const bool isTextureFetch = instr.opcode == FetchOpcode::TextureFetch;
     const bool useCompLod = isPixelShader && instr.useCompLod;
-    const bool explicitLod = xenosLod ? (isTextureFetch && !useCompLod)
-                                      : (isTextureFetch && (!isPixelShader || instr.useRegLod));
+    const bool explicitGrad = isTextureFetch && instr.useRegGradients;
+    const bool explicitLod = !explicitGrad && (xenosLod ? (isTextureFetch && !useCompLod)
+                                                        : (isTextureFetch && (!isPixelShader || instr.useRegLod)));
     // vivapinata-nx (2026-11-03): a fetch's own LOD bias, in 16ths, added to the computed LOD (xenia 8a64861). Its ground
     // layers (0F8483A3 and three more) ask for +2 on one texture; without it those stones were speckled with mips too sharp.
-    const bool biasedLod = xenosLod ? (isTextureFetch && useCompLod && (instr.useRegLod || instr.lodBias != 0))
-                                    : (isTextureFetch && isPixelShader && !instr.useRegLod && instr.useCompLod &&
-                                       instr.lodBias != 0 && instr.dimension == TextureDimension::Texture2D);
-    if (explicitLod)
+    const bool biasedLod = !explicitGrad && (xenosLod ? (isTextureFetch && useCompLod && (instr.useRegLod || instr.lodBias != 0))
+                                                      : (isTextureFetch && isPixelShader && !instr.useRegLod && instr.useCompLod &&
+                                                         instr.lodBias != 0 && instr.dimension == TextureDimension::Texture2D));
+    if (explicitGrad)
+        out += "Grad";
+    else if (explicitLod)
         out += "Level";
     else if (biasedLod)
         out += "Bias";
@@ -1051,7 +1109,50 @@ void ShaderRecompiler::recompile(const TextureFetchInstruction& instr, bool bicu
     }
 
 #ifdef RENUT_RECOMP
-    if (xenosLod && (explicitLod || biasedLod))
+    if (explicitGrad)
+    {
+        std::string gradScale;
+        if (instr.useRegLod && instr.lodBias != 0)
+            gradScale = fmt::format(" * exp2(lod + {:.4f})", instr.lodBias * 0.0625f);
+        else if (instr.useRegLod)
+            gradScale = " * exp2(lod)";
+        else if (instr.lodBias != 0)
+            gradScale = fmt::format(" * exp2({:.4f})", instr.lodBias * 0.0625f);
+
+        auto printGradVec = [&](const char* varName)
+        {
+            out += ", ";
+            if (instr.dimension == TextureDimension::Texture1D)
+            {
+                if (instr.texCoordDenorm)
+                    print("(float2({}.x, 0.0) / float2(getTexture2DSize({}_Texture2DDescriptorIndex).x, 1.0))", varName, constNamePtr);
+                else
+                    print("float2({}.x, 0.0)", varName);
+            }
+            else if (instr.dimension == TextureDimension::Texture2D)
+            {
+                if (instr.texCoordDenorm)
+                    print("({}.xy / getTexture2DSize({}_Texture2DDescriptorIndex))", varName, constNamePtr);
+                else
+                    print("{}.xy", varName);
+            }
+            else if (instr.dimension == TextureDimension::Texture3D)
+            {
+                if (instr.texCoordDenorm)
+                    print("({} / getTexture3DSize({}_Texture3DDescriptorIndex))", varName, constNamePtr);
+                else
+                    out += varName;
+            }
+            else
+            {
+                out += varName;
+            }
+            out += gradScale;
+        };
+        printGradVec("gradH");
+        printGradVec("gradV");
+    }
+    else if (xenosLod && (explicitLod || biasedLod))
     {
         // Port 417: the register LOD and the instruction's bias add up (explicit: the level; computed: the bias).
         const bool hasBias = instr.lodBias != 0;
@@ -3003,8 +3104,8 @@ void ShaderRecompiler::recompile(const uint8_t* shaderData, const std::string_vi
                     uint32_t value;
                     struct
                     {
-                        int8_t x;
-                        int8_t y;
+                        uint8_t x;
+                        uint8_t y;
                         int8_t z;
                         int8_t w;
                     };
@@ -3013,7 +3114,7 @@ void ShaderRecompiler::recompile(const uint8_t* shaderData, const std::string_vi
                 value = definition->values[i].get();
 
                 println("\tint4 i{} = int4({}, {}, {}, {});",
-                    (definition->registerIndex - 8992) / 4 + i, x, y, z, w);
+                    (definition->registerIndex - 8992) / 4 + i, uint32_t(x), uint32_t(y), int32_t(z), int32_t(w));
 #ifdef RENUT_RECOMP
                 definedLoops.insert((definition->registerIndex - 8992) / 4 + i);
 #endif
@@ -3144,6 +3245,8 @@ void ShaderRecompiler::recompile(const uint8_t* shaderData, const std::string_vi
     out += "\tfloat ps = 0.0;\n";
 #ifdef RENUT_RECOMP
     out += "\tfloat lod = 0.0;\n";
+    out += "\tfloat3 gradH = 0.0;\n";
+    out += "\tfloat3 gradV = 0.0;\n";
     if (!isPixelShader)
     {
         // Export targets with no host output: point size and memexport address/data.

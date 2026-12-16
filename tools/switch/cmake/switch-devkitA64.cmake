@@ -65,17 +65,27 @@ set(CMAKE_C_FLAGS_INIT "-ffunction-sections -fdata-sections ${_SWITCH_ARCH_FLAGS
 set(CMAKE_CXX_FLAGS_INIT "-ffunction-sections -fdata-sections ${_SWITCH_ARCH_FLAGS} -Wno-psabi")
 set(CMAKE_ASM_FLAGS_INIT "${_SWITCH_ARCH_FLAGS}")
 
+if(NOT DEFINED LIBNX_ROOT OR "${LIBNX_ROOT}" STREQUAL "")
+    if(EXISTS "T:/temp/libnx_410_built/lib/libnx.a")
+        set(LIBNX_ROOT "T:/temp/libnx_410_built" CACHE PATH "libnx root")
+    else()
+        set(LIBNX_ROOT "${DEVKITPRO}/libnx" CACHE PATH "libnx root")
+    endif()
+else()
+    set(LIBNX_ROOT "${LIBNX_ROOT}" CACHE PATH "libnx root")
+endif()
+
 # libnx's stock switch.specs resolves switch.ld through GCC's getenv spec
 # function, which fails at the final link when DEVKITPRO is not exported in the
 # shell (common on Windows). Write a build-local copy with the absolute path.
-set(_SWITCH_SPECS_SOURCE "${DEVKITPRO}/libnx/switch.specs")
+set(_SWITCH_SPECS_SOURCE "${LIBNX_ROOT}/switch.specs")
 if(NOT EXISTS "${_SWITCH_SPECS_SOURCE}")
     message(FATAL_ERROR "libnx linker specs not found: ${_SWITCH_SPECS_SOURCE}")
 endif()
 file(READ "${_SWITCH_SPECS_SOURCE}" _SWITCH_SPECS_CONTENT)
 string(REPLACE
     "%:getenv(DEVKITPRO /libnx/switch.ld)"
-    "${DEVKITPRO}/libnx/switch.ld"
+    "${LIBNX_ROOT}/switch.ld"
     _SWITCH_SPECS_CONTENT
     "${_SWITCH_SPECS_CONTENT}")
 set(_SWITCH_SPECS_CONFIGURED "${CMAKE_BINARY_DIR}/switch.specs")
@@ -88,14 +98,16 @@ set(CMAKE_DL_LIBS "")
 
 include_directories(SYSTEM
     "${_DEVKITA64}/include"
+    "${LIBNX_ROOT}/include"
     "${DEVKITPRO}/libnx/include"
     "${DEVKITPRO}/portlibs/switch/include")
 link_directories(
     "${_DEVKITA64}/lib"
+    "${LIBNX_ROOT}/lib"
     "${DEVKITPRO}/libnx/lib"
     "${DEVKITPRO}/portlibs/switch/lib")
 
-set(CMAKE_FIND_ROOT_PATH "${_DEVKITA64}" "${DEVKITPRO}/libnx" "${DEVKITPRO}/portlibs/switch")
+set(CMAKE_FIND_ROOT_PATH "${_DEVKITA64}" "${LIBNX_ROOT}" "${DEVKITPRO}/libnx" "${DEVKITPRO}/portlibs/switch")
 set(CMAKE_FIND_ROOT_PATH_MODE_PROGRAM NEVER)
 set(CMAKE_FIND_ROOT_PATH_MODE_LIBRARY ONLY)
 set(CMAKE_FIND_ROOT_PATH_MODE_INCLUDE ONLY)

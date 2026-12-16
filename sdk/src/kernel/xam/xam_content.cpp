@@ -9,7 +9,11 @@
  * @modified    Tom Clay, 2026 - Adapted for ReXGlue runtime
  */
 
+#include <algorithm>
 #include <atomic>  // port 568
+#include <cstring>
+#include <filesystem>
+#include <mutex>
 #include <string>
 
 #include <rex/cvar.h>
@@ -49,19 +53,78 @@ u32 XamContentGetLicenseMask_entry(mapped_u32 mask_ptr, mapped_void overlapped_p
 
 u32 XamContentResolve_entry(u32 user_index, mapped_void content_data_ptr, mapped_void buffer_ptr,
                             u32 buffer_size, u32 unk1, u32 unk2, u32 unk3) {
-  auto content_data = content_data_ptr.as<XCONTENT_DATA*>();
+  (void)user_index;
+  (void)unk1;
+  (void)unk2;
+  (void)unk3;
+  if (!content_data_ptr || !buffer_ptr || buffer_size == 0) {
+    return X_ERROR_INVALID_PARAMETER;
+  }
 
-  // Result of buffer_ptr is sent to RtlInitAnsiString.
-  // buffer_size is usually 260 (max path).
-  // Games expect zero if resolve was successful.
-  // Port 568 (fnv-nx): no assert (a debug build stopped here; Fallout: New Vegas calls it for its DLC), the content
-  // named in the warning, the first 8 times.
-  static std::atomic<uint32_t> told{0};
-  if (told.fetch_add(1, std::memory_order_relaxed) < 8)
-    REXKRNL_WARN("XamContentResolve unimplemented (user {}, '{}', type {:08X}): not found", uint32_t(user_index),
-                 content_data ? content_data->file_name() : std::string("?"),
-                 content_data ? uint32_t(content_data->content_type.get()) : 0u);
-  return X_ERROR_NOT_FOUND;
+  XCONTENT_AGGREGATE_DATA data(*content_data_ptr.as<XCONTENT_DATA*>());
+  uint64_t xuid = (data.content_type == XContentType::kMarketplaceContent)
+                      ? 0
+                      : REX_KERNEL_STATE()->user_profile()->xuid();
+
+  auto content_manager = REX_KERNEL_STATE()->content_manager();
+  if (!content_manager->ContentExists(xuid, data)) {
+    if (xuid == 0 || !content_manager->ContentExists(0, data)) {
+      return X_ERROR_FILE_NOT_FOUND;
+    }
+    xuid = 0;
+  }
+
+  auto fs = REX_KERNEL_STATE()->file_system();
+  {
+    static std::mutex s_resolve_dev_mutex;
+    static rex::filesystem::VirtualFileSystem* s_registered_vfs = nullptr;
+    std::lock_guard lock(s_resolve_dev_mutex);
+    if (s_registered_vfs != fs) {
+      auto dev = std::make_unique<rex::filesystem::HostPathDevice>(
+          "\\Device\\ContentResolve", content_manager->root_path(), false,
+          /*allow_share_delete=*/true);
+      if (dev->Initialize() && fs->RegisterDevice(std::move(dev))) {
+        s_registered_vfs = fs;
+      } else {
+        return X_ERROR_FILE_NOT_FOUND;
+      }
+    }
+  }
+
+  std::filesystem::path host_file = content_manager->ResolvePackageHeaderPath(
+      data.file_name(), xuid, data.title_id, data.content_type);
+  std::error_code ec;
+  if (!std::filesystem::is_regular_file(host_file, ec)) {
+    content_manager->WriteContentHeaderFile(xuid, data);
+  }
+  if (!std::filesystem::is_regular_file(host_file, ec)) {
+    const auto pkg_dir = content_manager->ResolvePackagePath(xuid, data);
+    for (const auto& entry : std::filesystem::directory_iterator(pkg_dir, ec)) {
+      if (entry.is_regular_file(ec)) {
+        host_file = entry.path();
+        break;
+      }
+    }
+  }
+  if (!std::filesystem::is_regular_file(host_file, ec)) {
+    return X_ERROR_FILE_NOT_FOUND;
+  }
+
+  std::filesystem::path rel = std::filesystem::relative(host_file, content_manager->root_path(), ec);
+  if (ec || rel.empty()) {
+    return X_ERROR_FILE_NOT_FOUND;
+  }
+  std::string rel_str = rex::path_to_utf8(rel);
+  std::replace(rel_str.begin(), rel_str.end(), '/', '\\');
+  std::string vfs_path = "\\Device\\ContentResolve\\" + rel_str;
+
+  if (vfs_path.size() + 1 > buffer_size) {
+    return X_ERROR_INSUFFICIENT_BUFFER;
+  }
+
+  std::memcpy(buffer_ptr.as<char*>(), vfs_path.c_str(), vfs_path.size() + 1);
+  REXKRNL_DEBUG("XamContentResolve: '{}' -> '{}'", data.file_name(), vfs_path);
+  return X_ERROR_SUCCESS;
 }
 
 // https://github.com/MrColdbird/gameservice/blob/master/ContentManager.cpp

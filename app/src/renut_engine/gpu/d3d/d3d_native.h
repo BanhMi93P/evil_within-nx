@@ -475,41 +475,38 @@ constexpr u32 ModeControl = 0x2948;
 constexpr u32 BlendControl1 = 0x2958;
 constexpr u32 BlendControl2 = 0x295C;
 constexpr u32 BlendControl3 = 0x2960;
-constexpr u32 FenceCompletion = 0x2A90;    // -> the completed-fence word
-constexpr u32 FenceTag = 0x2A9C;           // the current fence
-// Port 435 (2026-11-30; Theft4-NX's R2: its port had to find these two in SetFence by hand). SetFence's immediate
-// fences: the completion is written only while FenceNoWrite is 0, its second word is FenceRingBits' low 2 bits | m_pRing.
-constexpr u32 FenceNoWrite = 0x5404;       // katamari-nx: 0x541C->0x5404
-constexpr u32 FenceRingBits = 0x3A30;      // katamari-nx: 0x3A48->0x3A30
+constexpr u32 FenceCompletion = 11024;     // -> the completed-fence word (0x2B10)
+constexpr u32 FenceTag = 11036;            // the current fence (0x2B1C)
+constexpr u32 FenceNoWrite = 21940;        // 0x55B4
+constexpr u32 FenceRingBits = 15324;       // 0x3BDC
 static_assert(FenceNoWrite % 4 == 0 && FenceRingBits % 4 == 0, "SetFence reads them as words");
-constexpr u32 CommandBufferTagMask = 0x2AA0;  // Common bits a recorded buffer tracks
-constexpr u32 TilePredication = 0x2AB4;    // SetPredication / SetCommandBufferPredication args
-constexpr u32 RunPredication = 0x2AB8;
-constexpr u32 Flags = 0x2ABC;              // bytes 0x2ABC-0x2ABF, see below
-constexpr u32 Flags1 = 0x2ABD;
-constexpr u32 Flags2 = 0x2ABE;
-constexpr u32 Flags3 = 0x2ABF;
-// TU3: the fields from 0x2E30 to 0x3390 are 8 bytes further on.
-constexpr u32 ScissorRect = 0x317C;        // SetScissorRect's RECT (katamari-nx: 0x318C->0x317C)
-constexpr u32 IndexBuffer = 0x308C;  // katamari-nx: 0x309C->0x308C
-constexpr u32 RenderTargets = 0x3090;      // [4] (katamari-nx: 0x30A0->0x3090)
-constexpr u32 DepthStencil = 0x30A0;  // katamari-nx: 0x30B0->0x30A0
-constexpr u32 StreamSources = 0x30A4;      // [16] (katamari-nx: 0x30B4->0x30A4)
-constexpr u32 StreamStrides = 0x30E8;      // u8[16], stride / 4 (katamari-nx: 0x30F8->0x30E8)
-constexpr u32 Textures = 0x30F8;           // [26] (katamari-nx: 0x3108->0x30F8)
-constexpr u32 Predication = 0x319C;        // tile predication of the next draws, ~0 none (katamari-nx: 0x31AC->0x319C)
-constexpr u32 RunPredicationState = 0x31A0;  // katamari-nx: 0x31B0->0x31A0
-constexpr u32 PredicationSet = 0x31A4;     // 1 while SetPredication's mask is non-zero (katamari-nx: 0x31B4->0x31A4)
-constexpr u32 TilingSurfaces = 0x31B0;     // the 4 targets and depth BeginTiling bound (katamari-nx: 0x31C0->0x31B0)
-constexpr u32 TileCount = 0x31C4;  // katamari-nx: 0x31D4->0x31C4
-constexpr u32 TileRects = 0x31C8;          // D3DRECT[TileCount] (katamari-nx: 0x31D8->0x31C8)
-constexpr u32 TileOrigins = 0x32B8;        // per tile, x & ~31, y & ~31 (katamari-nx: 0x32C8->0x32B8)
-constexpr u32 TilingExtent = 0x3374;       // widest and tallest tile edge (katamari-nx: 0x3384->0x3374)
-constexpr u32 CommandBuffer = 0x34B4;      // the D3DCommandBuffer being recorded (katamari-nx: 0x34CC->0x34B4)
-constexpr u32 SideBuffer = 0x4140;  // katamari-nx: 0x4158->0x4140
-constexpr u32 AutoDepthStencil = 0x39D0;   // InitializePresentationParameters' surfaces (katamari-nx: 0x39E8->0x39D0)
-constexpr u32 AutoFrontBuffer = 0x39D4;  // katamari-nx: 0x39EC->0x39D4
-constexpr u32 AutoBackBuffer = 0x39D8;  // katamari-nx: 0x39F0->0x39D8
+constexpr u32 CommandBufferTagMask = 11040;  // Common bits a recorded buffer tracks (0x2B20)
+constexpr u32 TilePredication = 11060;     // SetPredication / SetCommandBufferPredication args (0x2B34)
+constexpr u32 RunPredication = 11064;      // 0x2B38
+constexpr u32 Flags = 11068;               // bytes 0x2B3C-0x2B3F
+constexpr u32 Flags1 = 11069;              // 0x2B3D
+constexpr u32 Flags2 = 11070;              // 0x2B3E
+constexpr u32 Flags3 = 11071;              // 0x2B3F
+constexpr u32 ScissorRect = 13052;         // SetScissorRect's RECT (0x32FC)
+constexpr u32 IndexBuffer = 12812;         // 0x320C
+constexpr u32 RenderTargets = 12816;       // [4] (0x3210)
+constexpr u32 DepthStencil = 12832;        // 0x3220
+constexpr u32 StreamSources = 12836;       // [16] (0x3224)
+constexpr u32 StreamStrides = 12904;       // u8[16], stride / 4 (0x3268)
+constexpr u32 Textures = 12920;            // [26] (0x3278)
+constexpr u32 Predication = 13084;         // tile predication of the next draws, ~0 none (0x331C)
+constexpr u32 RunPredicationState = 13088; // 0x3320
+constexpr u32 PredicationSet = 13092;      // 1 while SetPredication's mask is non-zero (0x3324)
+constexpr u32 TilingSurfaces = 13104;      // the 4 targets and depth BeginTiling bound (0x3330)
+constexpr u32 TileCount = 13124;           // 0x3344
+constexpr u32 TileRects = 13128;           // D3DRECT[TileCount] (0x3348)
+constexpr u32 TileOrigins = 13368;         // per tile, x & ~31, y & ~31 (0x3438)
+constexpr u32 TilingExtent = 13556;        // widest and tallest tile edge (0x34F4)
+constexpr u32 CommandBuffer = 13920;       // the D3DCommandBuffer being recorded (0x3660)
+constexpr u32 SideBuffer = 17136;          // 0x42F0
+constexpr u32 AutoDepthStencil = 15228;    // InitializePresentationParameters' surfaces (0x3B7C)
+constexpr u32 AutoFrontBuffer = 15232;     // 0x3B80
+constexpr u32 AutoBackBuffer = 15236;      // 0x3B84
 }  // namespace off
 
 // dmc_devil-nx (527367bb; its remap missed literal copies of moved fields, BUGLOG DMC-17): the fields d3d.h names too

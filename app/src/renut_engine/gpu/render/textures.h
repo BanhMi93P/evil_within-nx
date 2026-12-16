@@ -370,7 +370,7 @@ void PrefetchTextureGuestExtent(const TextureFetch &fetch);
 // (the caller then writes its part with a converting draw: dest->host_format != format).
 HostTexture *GetResolveTextureLocked(u32 texture_va, plume::RenderFormat format, RenderScale scale,
                                      const d3d::TextureFetchConstant *header_format = nullptr,
-                                     uint32_t cover_pixels = 0);
+                                     uint32_t cover_pixels = 0, u32 dest_level = 0);
 
 // The same for a depth resolve: a kDepthResolveFormat target plus the guest
 // words (kDepthResolveWordsFormat), which a texture of a 32-bit 8_8_8_8

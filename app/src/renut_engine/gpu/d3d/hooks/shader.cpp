@@ -1117,9 +1117,81 @@ void D3DVertexShader_Bind_hook(u32 shader_va, u32 declaration_va, mapped_u32 str
 
 } // namespace
 
-BANJO_RENUT_HOOK(sub_824D6120, D3DDevice_CreateVertexShader_hook);  // D3DDevice_CreateVertexShader  // katamari-nx: N&B sub_826377C0, signature 0.85 (next 0.55)
-BANJO_RENUT_HOOK(sub_824D6010, D3DDevice_CreatePixelShader_hook);  // D3DDevice_CreatePixelShader  // katamari-nx: N&B sub_826375D8, D3DDevice_CreatePixelShader: CreateVertexShader takes sub_824D6120 (0.85); this one's next best, 0.66
-BANJO_RENUT_HOOK(sub_824D4C50, D3DDevice_CreateVertexDeclaration_hook);  // D3DDevice_CreateVertexDeclaration  // katamari-nx: N&B sub_826379A0, signature 0.77 (next 0.47)
-BANJO_RENUT_UNHOOKED_HOOK(sub_8263FBD0, D3DVertexShader_Bind_hook);  // D3DVertexShader_Bind  // katamari-nx: not hooked (D3DVertexShader_Bind: no clear counterpart (sig 0.35/0.28))
-BANJO_RENUT_HOOK(sub_824D4838, XGRegisterVertexShader_hook);  // XGRegisterVertexShader  // katamari-nx: N&B sub_826376C8, signature 0.91 (next 0.32)
-BANJO_RENUT_UNHOOKED_HOOK(sub_826375A0, XGRegisterPixelShader_hook);  // XGRegisterPixelShader  // katamari-nx: not hooked (XGRegisterPixelShader: no counterpart (sig 0.26))
+namespace {
+
+[[maybe_unused]] static void UnusedKatamariShaderReferences() {
+  (void)&D3DDevice_CreateVertexShader_hook;
+  (void)&D3DDevice_CreatePixelShader_hook;
+  (void)&D3DDevice_CreateVertexDeclaration_hook;
+  (void)&D3DVertexShader_Bind_hook;
+  (void)&XGRegisterVertexShader_hook;
+  (void)&XGRegisterPixelShader_hook;
+}
+
+}  // namespace
+
+// TEW (XDK 2.0.21256.16384 D3D9LTCG) shader registration and bind hooks
+
+// void XGRegisterVertexShader(D3DVertexShader*, void *pPhysicalPart) [sub_826E91E8]
+BANJO_RENUT_HOOK_RAW(sub_826E91E8) {
+  const u32 shader = ctx.r3.u32, physical = ctx.r4.u32;
+  {
+    ::banjo::renut_gpu::PreservedNonVolatiles keep(ctx);
+    __imp__sub_826E91E8(ctx, base);
+  }
+  RegisterGuestShader(shader, physical, false);
+}
+
+// void XGRegisterPixelShader(D3DPixelShader*, void *pPhysicalPart) [sub_826E8FF0]
+BANJO_RENUT_HOOK_RAW(sub_826E8FF0) {
+  const u32 shader = ctx.r3.u32, physical = ctx.r4.u32;
+  {
+    ::banjo::renut_gpu::PreservedNonVolatiles keep(ctx);
+    __imp__sub_826E8FF0(ctx, base);
+  }
+  RegisterGuestShader(shader, physical, true);
+}
+
+// void D3DVertexShader_Bind(D3DVertexShader*, D3DVertexDeclaration*, const DWORD *pStreamStrides,
+//     D3DPixelShader*) [sub_826F46A8]: LTCG dropped Flags, so decl is in r4 and strides in r5.
+BANJO_RENUT_HOOK_RAW(sub_826F46A8) {
+  const u32 shader_va = ctx.r3.u32;
+  const u32 declaration_va = ctx.r4.u32;
+  const u32 strides_va = ctx.r5.u32;
+  {
+    ::banjo::renut_gpu::PreservedNonVolatiles keep(ctx);
+    __imp__sub_826F46A8(ctx, base);
+  }
+
+  const auto *words = declaration_va ? GuestPtr<const be_u32>(declaration_va) : nullptr;
+  const auto *elements = declaration_va ? GuestPtr<const GuestVertexElement>(declaration_va + 52) : nullptr;
+  if (!words || !elements)
+    return;
+
+  const u32 count = u32(words[24 / 4]);
+  const u32 max_stream = u32(words[28 / 4]);
+  VertexDeclarationRecord bound;
+  bound.x360.resource.Common = u32(d3d::ResourceType::VertexDeclaration);
+  bound.self_va = declaration_va;
+  const u32 limit = count ? std::min<u32>(count, 64) : 64;
+  for (u32 i = 0; i < limit; ++i) {
+    if (u32(elements[i].Stream) == 0xFF || u32(elements[i].Type) == kDeclTypeUnused)
+      break;
+    bound.elements.push_back(elements[i]);
+  }
+  BuildDeclarationLayout(bound);
+
+  u32 strides[d3d::kMaxStreams] = {};
+  if (const auto *guest_strides = strides_va ? GuestPtr<const be_u32>(strides_va) : nullptr) {
+    const u32 stream_limit = std::min<u32>(max_stream + 1, d3d::kMaxStreams);
+    for (u32 s = 0; s < stream_limit; ++s)
+      strides[s] = u32(guest_strides[s]);
+    for (const GuestVertexElement &element : bound.elements) {
+      const u32 stream = element.Stream;
+      if (stream < d3d::kMaxStreams)
+        strides[stream] = u32(guest_strides[stream]);
+    }
+  }
+  const u32 binding = InternBinding(shader_va, bound, strides);
+  render_thread::Queue([binding] { ApplyBindingLocked(binding); });
+}

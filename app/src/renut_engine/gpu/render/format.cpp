@@ -7,6 +7,7 @@
 #include "renut_engine/gpu/banjo_renut_tuning.h"  // banjo-nx (2026-10-19): Depth24On
 #include "renut_engine/gpu/ultimate.h"  // renut-ultimate: Fixed16FloatOn
 
+#include <array>
 #include <cstring>
 // Port 530 (mw3-nx v1.0.1, its Round 8): SwapEndian's loops take 16 bytes at a time with NEON's byte reverses on the
 // Switch (the same permutation as the 8-byte loops after them, which finish the rest). RENUT_NEON_SWAP=0 at build
@@ -279,7 +280,7 @@ TextureFormatInfo GetTextureFormatInfo(GpuTextureFormat format, bool is_signed) 
   case T::Fmt1_5_5_5:
     return Native16Bit() && !is_signed ? plain(F::R5G5B5A1_UNORM, 2) : expand(F::R8G8B8A8_UNORM, C::R5G5B5A1, 2, 4);
   case T::Fmt5_6_5:
-    return Native16Bit() && !is_signed ? plain(F::R5G6B5_UNORM, 2) : expand(F::R8G8B8A8_UNORM, C::R5G6B5, 2, 4);
+    return expand(F::R16G16B16A16_UNORM, C::R5G6B5, 2, 8);
   case T::Fmt4_4_4_4:
     return Native16Bit() && !is_signed ? plain(F::R4G4B4A4_UNORM, 2) : expand(F::R8G8B8A8_UNORM, C::R4G4B4A4, 2, 4);
   // sasrt-nx (2026-11-11, port 75; its formats batch, rows 6, 8, 10, 74, 93: renut_format_10bit_exact): 2_10_10_10
@@ -370,16 +371,34 @@ void ConvertTexels(TexelConversion conversion, const uint8_t *src, uint8_t *dst,
   switch (conversion) {
   case TexelConversion::Copy:
     break;
-  case TexelConversion::R5G6B5:
-    for (uint32_t i = 0; i < count; ++i, src += 2, dst += 4) {
+  case TexelConversion::R5G6B5: {
+    // Xenos FMT_5_6_5 expands 5/6-bit UNORM as (v*33)/1024 and (v*65)/4096; id Tech 5
+    // shaders invert with 31.030304 (1024/33) and 63.015385 (4096/65) before floor(exp2(g + 1/4096)).
+    static constexpr auto kXenos5 = []() {
+      std::array<uint16_t, 32> lut{};
+      for (uint32_t v = 0; v < 32; ++v)
+        lut[v] = (v == 31u) ? 0xFFFFu : uint16_t((uint64_t(v) * 33u * 65535u + 1023u) / 1024u);
+      return lut;
+    }();
+    static constexpr auto kXenos6 = []() {
+      std::array<uint16_t, 64> lut{};
+      for (uint32_t v = 0; v < 64; ++v)
+        lut[v] = (v == 63u) ? 0xFFFFu : uint16_t((uint64_t(v) * 65u * 65535u + 4095u) / 4096u);
+      return lut;
+    }();
+    for (uint32_t i = 0; i < count; ++i, src += 2, dst += 8) {
       uint16_t v;
       std::memcpy(&v, src, 2);
-      dst[0] = Expand(v & 0x1F, 5);
-      dst[1] = Expand((v >> 5) & 0x3F, 6);
-      dst[2] = Expand((v >> 11) & 0x1F, 5);
-      dst[3] = 0xFF;
+      const uint16_t out[4] = {
+          kXenos5[v & 0x1Fu],
+          kXenos6[(v >> 5) & 0x3Fu],
+          kXenos5[(v >> 11) & 0x1Fu],
+          0xFFFFu,
+      };
+      std::memcpy(dst, out, 8);
     }
     break;
+  }
   case TexelConversion::R5G5B5A1:
     for (uint32_t i = 0; i < count; ++i, src += 2, dst += 4) {
       uint16_t v;
