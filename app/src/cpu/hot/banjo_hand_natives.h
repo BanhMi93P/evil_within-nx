@@ -3150,4 +3150,75 @@ template <class S>
 }
 }  // namespace n_833F9C80
 
+// The Evil Within D3D state flush (sub_826F29D0): exact match to n_821FBC70 (48 words).
+namespace n_826F29D0 {
+template <class S>
+[[gnu::always_inline]] inline bool Native(PPCContext& __restrict ctx, uint8_t* base, S& s) {
+  return n_821FBC70::Native(ctx, base, s);
+}
+}  // namespace n_826F29D0
+
+// The Evil Within XDK CRT memmove (sub_833F4780): exact match to Bangai-O n_82424250 (47 words).
+namespace n_833F4780 {
+template <class S>
+[[gnu::always_inline]] inline bool Native(PPCContext& __restrict ctx, uint8_t* base, S& s) {
+  if (!On(kMemcpy)) [[unlikely]] return false;
+  const int32_t dst = ctx.r3.s32, src = ctx.r4.s32;
+  if (dst == src) return true;
+  if (dst > src) return false;
+  return n_833F9750::Native(ctx, base, s);
+}
+}  // namespace n_833F4780
+
+// The Evil Within CRT small memcpy (sub_833F9BD8): exact match to Blur n_82954218 (42 words).
+namespace n_833F9BD8 {
+
+template <class S>
+[[gnu::always_inline]] inline bool Native(PPCContext& __restrict ctx, uint8_t* base, [[maybe_unused]] S& s) {
+  if (!On(kMemcpy)) [[unlikely]] return false;
+  const uint64_t d64 = ctx.r3.u64, s64 = ctx.r4.u64, n64 = ctx.r5.u64;
+  if (n64 >= 0x80000000ull) [[unlikely]] return false;
+  const uint32_t d = uint32_t(d64), src = uint32_t(s64), n = uint32_t(n64);
+  if (n != 0) {
+    if (!detail::Straight(d, n) || !detail::Straight(src, n)) [[unlikely]] return false;
+    if (uint32_t(d - src) - 1u < n - 1u) [[unlikely]] return false;  // src < d < src + n: a forward smear
+  }
+  const uint32_t mis = d & 3u;
+  const uint32_t head = mis ? (n < 4u - mis ? n : 4u - mis) : 0u;
+  const uint32_t words = (n - head) >> 2;
+  s.Hand(kMemcpy, n);
+  // The last word's source bytes, read before the copy (the copy may overwrite them when dst < src).
+  uint32_t last = 0;
+  if (words != 0) {
+    const uint8_t* q = ::banjo::hot::Raw(base, src + head + 4u * (words - 1u));
+    last = uint32_t(q[0]) << 24 | uint32_t(q[1]) << 16 | uint32_t(q[2]) << 8 | uint32_t(q[3]);
+  }
+  if (n != 0) {
+    if (!s.Note(d, n)) [[unlikely]] return true;
+    ::banjo::hot::Card(base, d, n);
+    uint8_t* dp = ::banjo::hot::Raw(base, d);
+    const uint8_t* sp = ::banjo::hot::Raw(base, src);
+    if (n <= 64u)
+      detail::CopySmall(dp, sp, n);
+    else if (n <= 128u)
+      detail::CopyMedium(dp, sp, n);
+    else
+      std::memmove(dp, sp, n);
+  }
+  ctx.r4.u64 = s64 + n64;
+  ctx.r5.u64 = n64 - head;
+  ctx.r6.u64 = d64 + n64;
+  if (words != 0) {
+    ctx.r7.u64 = last;
+    if ((src + head) & 3u) {
+      ctx.r8.u64 = (last >> 8) & 0xFFu;
+      ctx.r9.u64 = (last >> 16) & 0xFFu;
+      ctx.r10.u64 = last >> 24;
+    }
+  }
+  return true;
+}
+
+}  // namespace n_833F9BD8
+
 }  // namespace banjo::hand

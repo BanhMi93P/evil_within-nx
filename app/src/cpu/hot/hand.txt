@@ -1,2 +1,5 @@
 833F9750 exact=r3  # TEW XDK CRT memcpy (2,269 call sites)
 833F9C80 exact=r3  # TEW XDK CRT memset (1,150 call sites)
+826F29D0 exact=r1,r3  # TEW D3D state flush (48 words, n_821FBC70)
+833F4780 exact=r3     # TEW XDK CRT memmove (47 words, n_82424250)
+833F9BD8 exact=r4,r5,r6,r7,r8,r9,r10  # TEW CRT small memcpy (42 words, n_82954218)
