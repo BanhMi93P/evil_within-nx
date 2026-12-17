@@ -15,18 +15,18 @@
 #include "game_menu.h"
 
 // Real-time TEW graphics CVars persisted to evil_within-nx.toml and synced to guest RAM.
-REXCVAR_DEFINE_STRING(tew_char_shadows, "512", "EvilWithin/Graphics",
+REXCVAR_DEFINE_STRING(tew_char_shadows, "256", "EvilWithin/Graphics",
                       "Character/NPC/Enemy shadow map size (Off, 256, 384, 512, 768). Real-time");
 REXCVAR_DEFINE_STRING(tew_env_shadows, "1344", "EvilWithin/Graphics",
-                      "World/Environment shadow atlas size (Off, 256, 512, 768, 1024, 1344). Real-time");
-REXCVAR_DEFINE_BOOL(tew_lantern_shadow, true, "EvilWithin/Graphics",
+                      "World/Environment shadow atlas size (Off, 576, 768, 960, 1152, 1344). Off is live; size requires restart");
+REXCVAR_DEFINE_BOOL(tew_lantern_shadow, false, "EvilWithin/Graphics",
                     "Lantern shadow casting (true = on, false = skip lantern shadows). Real-time");
 REXCVAR_DEFINE_STRING(tew_film_grain, "100", "EvilWithin/Graphics",
                       "Film grain / screen noise amount (Off, 50, 100). Real-time");
 REXCVAR_DEFINE_INT32(tew_lod_down, 0, "EvilWithin/Graphics",
                      "Model LOD reduction level (0 = default, 1..3 = lower detail for higher CPU/GPU FPS). Real-time")
     .range(0, 3);
-REXCVAR_DEFINE_BOOL(tew_foliage, true, "EvilWithin/Graphics",
+REXCVAR_DEFINE_BOOL(tew_foliage, false, "EvilWithin/Graphics",
                     "Render foliage meshes (false = skip foliage to save CPU/GPU). Real-time");
 REXCVAR_DEFINE_BOOL(tew_instances, true, "EvilWithin/Graphics",
                     "Render secondary instanced props (false = skip instances to save CPU/GPU). Real-time");
@@ -38,10 +38,10 @@ REXCVAR_DEFINE_BOOL(tew_glare, true, "EvilWithin/Graphics",
                     "Render bloom/glare post-process (false = skip glare to save GPU). Real-time");
 REXCVAR_DEFINE_BOOL(tew_lpp_blur, true, "EvilWithin/Graphics",
                     "Light Pre-Pass blur filter pass (false = skip blur pass to save GPU). Real-time");
-REXCVAR_DEFINE_BOOL(tew_letterbox, true, "EvilWithin/Graphics",
+REXCVAR_DEFINE_BOOL(tew_letterbox, false, "EvilWithin/Graphics",
                     "2.35:1 cinematic black bars (false = full 16:9 image). Real-time");
-REXCVAR_DEFINE_INT32(tew_vt_ppf, 16, "EvilWithin/Graphics",
-                     "MegaTexture virtual texture pages transcoded per frame (16 = default, 8 = balanced, 4 = low CPU). Real-time")
+REXCVAR_DEFINE_INT32(tew_vt_ppf, 4, "EvilWithin/Graphics",
+                     "MegaTexture virtual texture pages transcoded per frame (16 = high, 8 = balanced, 4 = default low CPU). Real-time")
     .range(1, 32);
 
 namespace tew {
@@ -125,6 +125,21 @@ bool ParseShadowSize(const std::string& v, int32_t def_val, int32_t& out_size) {
   return true;
 }
 
+bool ParseEnvShadowSize(const std::string& v, int32_t& out_size) {
+  if (v == "Off" || v == "off" || v == "0") {
+    out_size = 0;
+    return false;
+  }
+  const int32_t parsed = std::atoi(v.c_str());
+  if (parsed <= 0) {
+    out_size = 1344;
+    return true;
+  }
+  const int32_t clamped = std::clamp(parsed, 576, 1344);
+  out_size = std::clamp(((clamped + 96) / 192) * 192, 576, 1344);
+  return true;
+}
+
 float ParseGrainAmount(const std::string& v) {
   if (v == "Off" || v == "off" || v == "0")
     return 0.0f;
@@ -150,12 +165,13 @@ blur::GameMenuDialog::Choice MakeQuotedChoice(std::string label, std::string val
 }
 
 blur::GameMenuDialog::Setting MakeRow(std::string label, std::string key, std::string help,
-                                      std::vector<blur::GameMenuDialog::Choice> choices, int def) {
+                                      std::vector<blur::GameMenuDialog::Choice> choices, int def,
+                                      bool restart = false) {
   blur::GameMenuDialog::Setting x;
   x.label = std::move(label);
   x.key = std::move(key);
   x.help = std::move(help);
-  x.restart = false;
+  x.restart = restart;
   x.always_in_file = true;
   x.apply_on_close = false;
   x.choices = std::move(choices);
@@ -164,6 +180,21 @@ blur::GameMenuDialog::Setting MakeRow(std::string label, std::string key, std::s
 }
 
 }  // namespace
+
+void ApplyBootShadowSize(uint8_t* guest_base) {
+  if (!guest_base)
+    return;
+  const int32_t cur_sb = static_cast<int32_t>(ReadBe32(guest_base, kCvarShadowImageSize + kOffInt));
+  if (cur_sb < 256 || cur_sb > 4096)
+    return;
+  int32_t env_size = 1344;
+  if (ParseEnvShadowSize(REXCVAR_GET(tew_env_shadows), env_size)) {
+    WriteIdCVarInt(guest_base, kCvarShadowImageSize, env_size);
+    REXLOG_INFO("[tew] boot world shadow atlas size: {} ({}x{})", env_size, env_size, (env_size * 2) / 3);
+  } else {
+    REXLOG_INFO("[tew] boot world shadows Off (keeping {}x{} atlas allocated)", cur_sb, (cur_sb * 2) / 3);
+  }
+}
 
 void ApplyLiveSettings(uint8_t* guest_base) {
   if (!guest_base)
@@ -179,46 +210,71 @@ void ApplyLiveSettings(uint8_t* guest_base) {
   if (first_attach)
     REXLOG_INFO("[tew] live settings attached (r_sb_imageSize={})", boot_sb_size);
 
-  int32_t env_size = 1344;
-  const bool env_on = ParseShadowSize(REXCVAR_GET(tew_env_shadows), 1344, env_size);
-  int32_t char_size = 512;
-  const bool char_on = ParseShadowSize(REXCVAR_GET(tew_char_shadows), 512, char_size);
-  if (env_on)
-    char_size = std::min(char_size, env_size);
+  int32_t unused_env_size = 1344;
+  const bool env_on = ParseEnvShadowSize(REXCVAR_GET(tew_env_shadows), unused_env_size);
+  int32_t char_size = 256;
+  const bool char_on = ParseShadowSize(REXCVAR_GET(tew_char_shadows), 256, char_size);
+  char_size = std::min(char_size, boot_sb_size);
 
-  bool changed = false;
-  changed |= WriteIdCVarInt(guest_base, kCvarShadows, env_on ? 1 : 0);
-  changed |= WriteIdCVarInt(guest_base, kCvarShadowSkipGen, env_on ? 0 : 1);
-  if (env_on)
-    changed |= WriteIdCVarInt(guest_base, kCvarShadowImageSize, env_size);
-
-  changed |= WriteIdCVarInt(guest_base, kCvarModelsCastShadow, char_on ? 1 : 0);
-  if (char_on)
-    changed |= WriteGuestS32(guest_base, kAddrCharShadowSize, char_size);
-
-  changed |= WriteIdCVarInt(guest_base, kCvarSkipLanternShadow, REXCVAR_GET(tew_lantern_shadow) ? 0 : 1);
-
+  const bool lantern = REXCVAR_GET(tew_lantern_shadow);
   const float grain = ParseGrainAmount(REXCVAR_GET(tew_film_grain));
-  changed |= WriteIdCVar(guest_base, kCvarScreenGrainAmount, grain >= 0.99f ? 1 : 0, grain);
+  const int32_t lod = std::clamp(REXCVAR_GET(tew_lod_down), 0, 3);
+  const bool foliage = REXCVAR_GET(tew_foliage);
+  const bool instances = REXCVAR_GET(tew_instances);
+  const bool vfx = REXCVAR_GET(tew_vfx);
+  const bool decals = REXCVAR_GET(tew_decals);
+  const bool glare = REXCVAR_GET(tew_glare);
+  const bool lpp_blur = REXCVAR_GET(tew_lpp_blur);
+  const bool letterbox = REXCVAR_GET(tew_letterbox);
+  const int32_t vt_ppf = std::clamp(REXCVAR_GET(tew_vt_ppf), 1, 32);
 
-  changed |= WriteIdCVarInt(guest_base, kCvarLodLevelDown, std::clamp(REXCVAR_GET(tew_lod_down), 0, 3));
-  changed |= WriteIdCVarInt(guest_base, kCvarSkipFoliage, REXCVAR_GET(tew_foliage) ? 0 : 1);
-  changed |= WriteIdCVarInt(guest_base, kCvarSkipInstance, REXCVAR_GET(tew_instances) ? 0 : 1);
-  changed |= WriteIdCVarInt(guest_base, kCvarVfxSkip, REXCVAR_GET(tew_vfx) ? 0 : 1);
-  changed |= WriteIdCVarInt(guest_base, kCvarVfxSkipDecals, REXCVAR_GET(tew_decals) ? 0 : 1);
-  changed |= WriteIdCVarInt(guest_base, kCvarSkipGlare, REXCVAR_GET(tew_glare) ? 0 : 1);
-  changed |= WriteIdCVarInt(guest_base, kCvarLppBlurRepeat, REXCVAR_GET(tew_lpp_blur) ? 1 : 0);
-  changed |= WriteIdCVarInt(guest_base, kCvarLetterBoxMode, REXCVAR_GET(tew_letterbox) ? 1 : 0);
-  changed |= WriteIdCVarInt(guest_base, kCvarVtMaxPPF, std::clamp(REXCVAR_GET(tew_vt_ppf), 1, 32));
+  // Enforce every frame in case TEW resets a CVar, but never overwrite r_sb_imageSize after boot.
+  WriteIdCVarInt(guest_base, kCvarShadows, env_on ? 1 : 0);
+  WriteIdCVarInt(guest_base, kCvarShadowSkipGen, env_on ? 0 : 1);
+  WriteIdCVarInt(guest_base, kCvarModelsCastShadow, char_on ? 1 : 0);
+  if (char_on)
+    WriteGuestS32(guest_base, kAddrCharShadowSize, char_size);
+  WriteIdCVarInt(guest_base, kCvarSkipLanternShadow, lantern ? 0 : 1);
+  WriteIdCVar(guest_base, kCvarScreenGrainAmount, grain >= 0.99f ? 1 : 0, grain);
+  WriteIdCVarInt(guest_base, kCvarLodLevelDown, lod);
+  WriteIdCVarInt(guest_base, kCvarSkipFoliage, foliage ? 0 : 1);
+  WriteIdCVarInt(guest_base, kCvarSkipInstance, instances ? 0 : 1);
+  WriteIdCVarInt(guest_base, kCvarVfxSkip, vfx ? 0 : 1);
+  WriteIdCVarInt(guest_base, kCvarVfxSkipDecals, decals ? 0 : 1);
+  WriteIdCVarInt(guest_base, kCvarSkipGlare, glare ? 0 : 1);
+  WriteIdCVarInt(guest_base, kCvarLppBlurRepeat, lpp_blur ? 1 : 0);
+  WriteIdCVarInt(guest_base, kCvarLetterBoxMode, letterbox ? 1 : 0);
+  WriteIdCVarInt(guest_base, kCvarVtMaxPPF, vt_ppf);
 
-  if (changed && !first_attach) {
-    REXLOG_INFO(
-        "[tew] live settings updated: world_shadows={} char_shadows={} lantern={} grain={} lod={} "
-        "foliage={} props={} vfx={} decals={} glare={} lpp_blur={} letterbox={} vt_ppf={}",
-        env_on ? env_size : 0, char_on ? char_size : 0, REXCVAR_GET(tew_lantern_shadow), grain,
-        REXCVAR_GET(tew_lod_down), REXCVAR_GET(tew_foliage), REXCVAR_GET(tew_instances),
-        REXCVAR_GET(tew_vfx), REXCVAR_GET(tew_decals), REXCVAR_GET(tew_glare),
-        REXCVAR_GET(tew_lpp_blur), REXCVAR_GET(tew_letterbox), REXCVAR_GET(tew_vt_ppf));
+  struct DesiredState {
+    bool env_on = false;
+    bool char_on = false;
+    int32_t char_size = 0;
+    bool lantern = false;
+    float grain = 0.0f;
+    int32_t lod = 0;
+    bool foliage = false;
+    bool instances = false;
+    bool vfx = false;
+    bool decals = false;
+    bool glare = false;
+    bool lpp_blur = false;
+    bool letterbox = false;
+    int32_t vt_ppf = 0;
+    bool operator==(const DesiredState&) const = default;
+  };
+  static DesiredState s_last_desired{};
+  const DesiredState desired{env_on, char_on, char_size, lantern, grain, lod, foliage,
+                             instances, vfx, decals, glare, lpp_blur, letterbox, vt_ppf};
+  if (first_attach || !(desired == s_last_desired)) {
+    if (!first_attach) {
+      REXLOG_INFO(
+          "[tew] live settings updated: world_shadows={} char_shadows={} lantern={} grain={} lod={} "
+          "foliage={} props={} vfx={} decals={} glare={} lpp_blur={} letterbox={} vt_ppf={}",
+          env_on ? boot_sb_size : 0, char_on ? char_size : 0, lantern, grain, lod,
+          foliage, instances, vfx, decals, glare, lpp_blur, letterbox, vt_ppf);
+    }
+    s_last_desired = desired;
   }
 }
 
@@ -231,6 +287,8 @@ void RegisterGameMenuRows() {
                      MakeChoice("720p (1280x720)", "720")};
         x.default_choice = 2;
         x.apply_on_close = true;
+      } else if (x.key == "banjo_renut_upscale_filter") {
+        x.default_choice = 2;  // FSR Full
       } else if (x.key == "input_menu_combo") {
         x.default_choice = 0;  // (+)+(-) is choice 0 in game_menu.cpp
       }
@@ -256,19 +314,20 @@ void RegisterGameMenuRows() {
     tew_rows.push_back(MakeRow(
         "Char / NPC Shadows", "tew_char_shadows",
         "Character, NPC & enemy dynamic shadow size (pm_modelsCastShadow + dynamic shadow size). Real-time.",
-        {MakeQuotedChoice("Off", "Off"), MakeQuotedChoice("256", "256"), MakeQuotedChoice("384", "384"),
-         MakeQuotedChoice("512 (Default)", "512"), MakeQuotedChoice("768", "768")},
-        3));
+        {MakeQuotedChoice("Off", "Off"), MakeQuotedChoice("256 (Default)", "256"), MakeQuotedChoice("384", "384"),
+         MakeQuotedChoice("512", "512"), MakeQuotedChoice("768", "768")},
+        1));
     tew_rows.push_back(MakeRow(
         "World Shadows", "tew_env_shadows",
-        "Environment & world shadow atlas resolution (r_shadows + r_sb_imageSize). Real-time.",
-        {MakeQuotedChoice("Off", "Off"), MakeQuotedChoice("256", "256"), MakeQuotedChoice("512", "512"),
-         MakeQuotedChoice("768", "768"), MakeQuotedChoice("1024", "1024"), MakeQuotedChoice("1344 (Default)", "1344")},
-        5));
+        "Environment shadow atlas resolution (r_shadows + r_sb_imageSize). Off is real-time; size change requires restart.",
+        {MakeQuotedChoice("Off", "Off"), MakeQuotedChoice("576 (576x384)", "576"),
+         MakeQuotedChoice("768 (768x512)", "768"), MakeQuotedChoice("960 (960x640)", "960"),
+         MakeQuotedChoice("1152 (1152x768)", "1152"), MakeQuotedChoice("1344 (Default)", "1344")},
+        5, /*restart=*/true));
     tew_rows.push_back(MakeRow(
         "Lantern Shadow", "tew_lantern_shadow",
         "Cast shadows from player lantern light (r_skipLanternShadow). Real-time.",
-        on_off(), 0));
+        on_off(), 1));
     tew_rows.push_back(MakeRow(
         "Film Grain", "tew_film_grain",
         "Screen noise / film grain intensity (r_screenGrainAmount). Real-time.",
@@ -283,7 +342,7 @@ void RegisterGameMenuRows() {
     tew_rows.push_back(MakeRow(
         "Foliage (CPU/GPU)", "tew_foliage",
         "Render trees, grass and bushes (r_skipFoliage). Real-time.",
-        on_off(), 0));
+        on_off(), 1));
     tew_rows.push_back(MakeRow(
         "World Props (CPU/GPU)", "tew_instances",
         "Render secondary instanced static objects (r_skipInstance). Real-time.",
@@ -307,12 +366,12 @@ void RegisterGameMenuRows() {
     tew_rows.push_back(MakeRow(
         "Letterbox Bars", "tew_letterbox",
         "2.35:1 cinematic black bars (Off = full 16:9 viewport, r_letterBoxMode). Real-time.",
-        on_off(), 0));
+        on_off(), 1));
     tew_rows.push_back(MakeRow(
         "MegaTex Speed (CPU)", "tew_vt_ppf",
         "Virtual texture pages decoded per frame (vt_maxPPF). Lower reduces CPU spikes.",
-        {MakeChoice("16 (Default)", "16"), MakeChoice("8 (Balanced)", "8"), MakeChoice("4 (Low CPU)", "4")},
-        0));
+        {MakeChoice("16 (High)", "16"), MakeChoice("8 (Balanced)", "8"), MakeChoice("4 (Default)", "4")},
+        2));
 
     // Insert TEW graphics rows right after upscale / resolution rows.
     auto it = s.end();

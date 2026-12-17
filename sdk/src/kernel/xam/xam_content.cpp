@@ -124,6 +124,7 @@ u32 XamContentResolve_entry(u32 user_index, mapped_void content_data_ptr, mapped
     return X_ERROR_INSUFFICIENT_BUFFER;
   }
 
+  fs->ResolvePath(vfs_path);
   std::memcpy(buffer_ptr.as<char*>(), vfs_path.c_str(), vfs_path.size() + 1);
   REXKRNL_DEBUG("XamContentResolve: '{}' -> '{}'", data.file_name(), vfs_path);
   return X_ERROR_SUCCESS;

@@ -429,7 +429,7 @@ REXCVAR_DEFINE_INT32(banjo_renut_smaa_quality, 1, "Banjo/Enhancements",
 REXCVAR_DEFINE_DOUBLE(banjo_renut_smaa_threshold, 0.1, "Banjo/Enhancements",
                       "banjo_renut_smaa's luma edge threshold (SMAA's presets: 0.15 low, 0.1 medium and high, 0.05 "
                       "ultra): lower finds more edges (and softens more texture detail)");
-REXCVAR_DEFINE_STRING(banjo_renut_smaa_after_ps, "981A6A58F2ABFA42", "Banjo/Enhancements",
+REXCVAR_DEFINE_STRING(banjo_renut_smaa_after_ps, "", "Banjo/Enhancements",
                       "banjo_renut_smaa: pixel shaders (16-digit hex hashes, comma separated) whose draw is the frame's "
                       "final composite; SMAA runs on its target right after it, once a frame. N&B: 981A6A58F2ABFA42, "
                       "the bloom and depth-of-field composite before the HUD (emulator trace of 2026-10-21)");
@@ -472,7 +472,7 @@ REXCVAR_DEFINE_BOOL(banjo_renut_host_mips, true, "Banjo/Enhancements",
                     "the guest's 1x texture would (Renut's, made for 1440p and 4K). Off (2026-10-21, NOT exact above "
                     "1x): level 0 only, as at 1x and in handheld mode; the console log of 36z had it at 4 ms a docked "
                     "frame (\"resolve host mip levels\")");
-REXCVAR_DEFINE_INT32(banjo_renut_upscale_filter, 0, "Banjo/Enhancements",
+REXCVAR_DEFINE_INT32(banjo_renut_upscale_filter, 2, "Banjo/Enhancements",
                      "The scaling of the 3D image from banjo_renut_render_height_* to the display's resolution "
                      "(2026-10-21): 0 = bilinear (one sample a pixel: the cheapest; the user's choice, every config), "
                      "1 = bicubic Catmull-Rom (five bilinear samples a pixel, sharper), 2 = AMD FidelityFX Super "

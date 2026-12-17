@@ -671,7 +671,7 @@ RenderScale ResolutionScale() {
 // asura-nx (v1.0.0): a game with no composite list (banjo_renut_smaa_after_ps empty) draws at the render scale always.
 // Off: with nothing to detect the composite by, every frame counts as a menu after kMenuFrames and is drawn at the
 // display scale (the render height does nothing in such a game), as before.
-REXCVAR_DEFINE_BOOL(asura_renut_scale_without_composite_list, false, "Banjo/Renut",
+REXCVAR_DEFINE_BOOL(asura_renut_scale_without_composite_list, true, "Banjo/Renut",
                     "From asura-nx: with banjo_renut_smaa_after_ps empty, the render height applies to every frame "
                     "(menus included). false: such a game draws at the display scale, as before. Read at start")
     .lifecycle(::rex::cvar::Lifecycle::kInitOnly);

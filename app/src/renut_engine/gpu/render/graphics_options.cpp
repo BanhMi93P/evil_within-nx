@@ -140,9 +140,9 @@ constexpr u32 kGuestScreenHeight = 720;
 
 bool IsShadowMap(const d3d::SurfaceDesc &desc, u32 width, u32 height) {
   if (d3d::IsDepthFormat(desc.Format)) {
-    // TEW D24FS8 shadow atlases and local shadow targets.
-    if ((width == 1344 && height == 896) || (width == 2016 && height == 672) ||
-        (width == 768 && height == 768))
+    // TEW D24FS8 shadow atlases (S x 2S/3, 3S/2 x S/2) and local 768x768 shadow targets.
+    if ((width == 768 && height == 768) ||
+        (height >= 256 && (width * 2 == height * 3 || width == height * 3)))
       return true;
   }
   if (width != height)

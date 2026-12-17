@@ -1561,6 +1561,7 @@ void TEWCreateDeviceInit(PPCContext &ctx, uint8_t *base) {
 
   native::RewindRing(d);
   bytes[kDeviceOffsetFlags2] &= u8(~kDeviceFlagImmediateFences);
+  ::tew::ApplyBootShadowSize(base);
   Video::SetGuestDevice(device_va);
   RGPU_INFO("TEW D3D device initialized at {:#010x}", device_va);
   ctx.r3.u64 = 1;  // TRUE

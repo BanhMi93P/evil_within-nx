@@ -1371,6 +1371,7 @@ struct PendingCopy {
   const u8 *src = nullptr;
   u8 *dst = nullptr;
   u32 size = 0;
+  u32 lead = 0;
 };
 std::vector<PendingStreamFill> g_stream_fills;
 std::vector<HostVertexElement> g_fill_elements;  // banjo-nx (2026-10-23, batch 6): the fills' elements, emptied with them
@@ -6888,6 +6889,7 @@ struct alignas(64) GeometryObject {
 static_assert(sizeof(GeometryAnswer) == 64 && sizeof(GeometryObject) == 192);
 extern uint64_t g_evict_last_frame;  // sasrt-nx (2026-12-03): EvictForRoomLocked's last pass (WholeStreamCopy reads it)
 bool DrawLogFrameLocked(uint64_t frame);  // below (port 608: the draw log's sampled textures)
+static bool GuestBytesReadable(const u8 *p, size_t len, bool memo);
 namespace {
 // banjo-nx (2026-10-28, the heap): 32,768 (65,536): the d4 console run made 1,648 in twelve minutes of title and city,
 // and static tables come out of the heap a loader gives the NRO; the geometry objects below took the room.
@@ -11907,7 +11909,8 @@ UploadAllocation UploadVertexFetchData(const GuestDevice &device, const DrawCall
     if (fetch_lead && c.size && !c.exported && !cp_fetch && !(index == up_fetch_index && call.up_vertices)) {
       constexpr u32 kFetchLeadBytes = 256;
       const u32 guest = device.VertexFetchWord(index, 0) & ~3u;
-      if (guest >= kFetchLeadBytes && c.size + kFetchLeadBytes <= kMaxFetchCopyBytes) {
+      if (guest >= kFetchLeadBytes && c.size + kFetchLeadBytes <= kMaxFetchCopyBytes &&
+          ((guest & 0xFFFu) >= kFetchLeadBytes || GuestBytesReadable(c.src - kFetchLeadBytes, kFetchLeadBytes, true))) {
         c.src -= kFetchLeadBytes;
         c.size += kFetchLeadBytes;
         c.lead = kFetchLeadBytes;
@@ -12129,14 +12132,14 @@ UploadAllocation UploadVertexFetchData(const GuestDevice &device, const DrawCall
           ++g_contained_draws;
           g_contained_bytes += c.size;
         } else {
-          g_copy_fills.push_back({c.src, dst, c.size});
+          g_copy_fills.push_back({c.src, dst, c.size, c.lead});
           queued = true;
           known = {c.src, c.size, g_fetch_copy_generation, alloc.ref.ref, at, g_flush_serial + 1, UploadRing::Resets(),
                    0, dst};
           FetchContainedNote(c.src, c.size, alloc.ref.ref, at);
         }
       } else {
-        g_copy_fills.push_back({c.src, dst, c.size});
+        g_copy_fills.push_back({c.src, dst, c.size, c.lead});
         queued = true;
       }
       if (census && queued) [[unlikely]] {
@@ -15878,6 +15881,7 @@ struct Pgr3FillJob {
     u8 *dst;
     const u8 *src;
     u32 readable, size;
+    u32 zero_head, lead;
   };
   std::vector<Copy> copies;
   // renut-ultimate (audit, 2026-12-15): the pages' state as the render thread checked them. Any page that lost read access
@@ -15889,8 +15893,17 @@ struct Pgr3FillJob {
       for (Fill &f : fills)
         if (f.good && f.stride)
           f.good = std::min(f.good, u32(GuestReadablePrefix(f.guest, size_t(f.good) * f.stride, false) / f.stride));
-      for (Copy &c : copies)
-        c.readable = u32(GuestReadablePrefix(c.src, c.readable, false));
+      for (Copy &c : copies) {
+        if (c.zero_head) {
+          c.readable = u32(GuestReadablePrefix(c.src + c.zero_head, c.readable, false));
+        } else {
+          c.readable = u32(GuestReadablePrefix(c.src, c.readable, false));
+          if (c.readable < c.lead && c.lead < c.size) [[unlikely]] {
+            c.zero_head = c.lead;
+            c.readable = u32(GuestReadablePrefix(c.src + c.lead, c.size - c.lead, false));
+          }
+        }
+      }
     }
     for (const Fill &f : fills) {
       if (f.good)
@@ -15900,6 +15913,14 @@ struct Pgr3FillJob {
         std::memset(f.host + size_t(f.good) * f.host_stride, 0, size_t(f.count - f.good) * f.host_stride);
     }
     for (const Copy &c : copies) {
+      if (c.zero_head) [[unlikely]] {
+        std::memset(c.dst, 0, c.zero_head);
+        if (c.readable)
+          std::memcpy(c.dst + c.zero_head, c.src + c.zero_head, c.readable);
+        if (c.zero_head + c.readable < c.size) [[unlikely]]
+          std::memset(c.dst + c.zero_head + c.readable, 0, c.size - (c.zero_head + c.readable));
+        continue;
+      }
       if (c.readable)
         std::memcpy(c.dst, c.src, c.readable);
       if (c.readable < c.size) [[unlikely]]
@@ -16271,7 +16292,13 @@ void FlushVertexFillsLocked() {
     if (copies_off) {
       job->copies.reserve(g_copy_fills.size());
       for (const PendingCopy &c : g_copy_fills) {
-        job->copies.push_back({c.dst, c.src, u32(GuestReadablePrefix(c.src, c.size)), c.size});
+        size_t readable = GuestReadablePrefix(c.src, c.size);
+        u32 zero_head = 0;
+        if (readable < c.lead && c.lead < c.size) [[unlikely]] {
+          zero_head = c.lead;
+          readable = GuestReadablePrefix(c.src + c.lead, c.size - c.lead);
+        }
+        job->copies.push_back({c.dst, c.src, u32(readable), c.size, zero_head, c.lead});
         g_fetch_fill_bytes += c.size;  // banjo-nx (2026-10-27): the 10 s line's
       }
       g_pgr3_copies_moved += g_copy_fills.size();
@@ -16420,6 +16447,22 @@ void FlushVertexFillsLocked() {
     }
     // dishonored-nx (2026-10-30/31; port 101): the fetch data copies the same way: the readable part, the rest zeros.
     const size_t readable = GuestReadablePrefix(c.src, c.size);
+    if (readable < c.lead && c.lead < c.size) [[unlikely]] {
+      std::memset(c.dst, 0, c.lead);
+      const size_t body = GuestReadablePrefix(c.src + c.lead, c.size - c.lead);
+      if (off_thread) {
+        off_copies.push_back({c.src + c.lead, c.dst + c.lead, c.size - c.lead, u32(body)});
+        g_fetch_fill_bytes += c.size;
+        g_kick_copies_off_bytes += c.size - c.lead;
+        continue;
+      }
+      if (body)
+        std::memcpy(c.dst + c.lead, c.src + c.lead, body);
+      if (body < c.size - c.lead) [[unlikely]]
+        std::memset(c.dst + c.lead + body, 0, c.size - c.lead - body);
+      g_fetch_fill_bytes += c.size;
+      continue;
+    }
     if (off_thread) {
       off_copies.push_back({c.src, c.dst, c.size, u32(readable)});
       g_fetch_fill_bytes += c.size;
