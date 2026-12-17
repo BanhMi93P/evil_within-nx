@@ -180,8 +180,9 @@ Hold **`+` + `−`** at any time to open the live overlay menu (saved automatica
 
 ## Performance, Clocks & Recommended Overclock
 
+- **Stock Clocks Performance (No Overclock):** With the default release profile (`600p`, `banjo_gpu_boost = true`, 4-core forwarder) at **stock CPU clocks (no overclock)**, gameplay reaches **30+ FPS** in standard areas and stays **mostly stable at 25–30 FPS** across the game, with occasional dips only in certain large/wide open scenes.
 - **Automatic Handheld GPU Boost:** `banjo_gpu_boost = true` requests the official Switch **460.8 MHz** handheld GPU profile out of the box (without altering EMC clocks).
-- **Recommended Overclock for Best Visuals & Frame Pacing:** While playable at lower clocks using `540p`/`600p` and tuned shadow/MegaTex settings, The Evil Within (id Tech 5 MegaTexture + dynamic lighting/skinning) is heavy on both Switch CPU and GPU and benefits significantly from overclocking:
+- **Recommended Overclock for Extra Stability:** To smooth out frame drops in wide open areas (or when pushing `720p` / higher shadow & MegaTex settings), overclock the **CPU to `1224 MHz` or higher** (`1224–1785 MHz`):
 
 > [!IMPORTANT]
 > **Recommended Stable Overclock (Nintendo Switch):**
@@ -190,9 +191,9 @@ Hold **`+` + `−`** at any time to open the live overlay menu (saved automatica
 >
 > | Component | Recommended Clock | Notes |
 > | --- | --- | --- |
-> | **CPU** | **`1428–1785 MHz`** | Boosts heavy ReXGlue ARM64 main thread & skinning/culling performance |
-> | **GPU** | **`460–768 MHz`** | Keeps 720p / 600p deko3d lighting, shadow & post-FX responsive |
-> | **RAM** | **`1331–1600 MHz`** | Memory bandwidth for MegaTexture virtual pages & vertex fetch buffers |
+> | **CPU** | **`1224 MHz+`** *(up to `1785 MHz`)* | Recommended for extra stability in wide/open scenes *(stock clocks already hold ~25–30+ FPS in most areas)* |
+> | **GPU** | **`460–768 MHz`** | `460.8 MHz` handheld is enabled automatically via `banjo_gpu_boost = true`; higher clocks give extra headroom for `720p` |
+> | **RAM** | **`1331–1600 MHz`** | Optional memory bandwidth headroom for MegaTexture virtual pages & vertex fetch buffers |
 >
 > </div>
 
