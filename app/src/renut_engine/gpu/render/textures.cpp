@@ -2137,7 +2137,10 @@ bool UploadDirtyRowsLocked(HostTexture &t, const TextureFetch &fetch) {
     if (!staging[i])
       return false;  // nothing recorded yet
   }
-  t.read_interval = CardsInterval() + 1;
+  // This interval, not the next kick's (which is when the rows are read, and what a whole upload records): the rows
+  // left out were only seen clean now. A page written after this and found by another check before the kick (its
+  // cards taken in this interval) counts as written at this texture's next check.
+  t.read_interval = CardsInterval();
   t.resolve_signature = 0;
   static const uint32_t kProfileLabel = gpu_profile::Label("texture uploads");
   gpu_profile::Mark(s, kProfileLabel);

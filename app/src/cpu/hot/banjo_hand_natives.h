@@ -271,7 +271,6 @@ template <class S>
   std::memcpy(::banjo::hot::Raw(base, slot), &saved, 8);
   if (n == 0) return true;
   if (!s.Note(dst, n)) [[unlikely]] return true;
-  ::banjo::hot::Card(base, dst, n);
   uint8_t* d = ::banjo::hot::Raw(base, dst);
   const uint8_t* p = ::banjo::hot::Raw(base, src);
   if (n <= 64) {
@@ -283,6 +282,7 @@ template <class S>
   } else {
     std::memcpy(d, p, n);
   }
+  ::banjo::hot::Card(base, dst, n);
   return true;
 }
 
@@ -307,13 +307,13 @@ template <class S>
   if (n == 0) return true;
   if (!detail::Straight(dst, n)) [[unlikely]] return false;
   if (!s.Note(dst, n)) [[unlikely]] return true;
-  ::banjo::hot::Card(base, dst, n);
   uint8_t* d = ::banjo::hot::Raw(base, dst);
   if (n <= 64) {
     detail::FillSmall(d, ctx.r4.u8, n);
   } else {
     std::memset(d, int(ctx.r4.u8), n);
   }
+  ::banjo::hot::Card(base, dst, n);
   return true;
 }
 
@@ -3195,7 +3195,6 @@ template <class S>
   }
   if (n != 0) {
     if (!s.Note(d, n)) [[unlikely]] return true;
-    ::banjo::hot::Card(base, d, n);
     uint8_t* dp = ::banjo::hot::Raw(base, d);
     const uint8_t* sp = ::banjo::hot::Raw(base, src);
     if (n <= 64u)
@@ -3204,6 +3203,7 @@ template <class S>
       detail::CopyMedium(dp, sp, n);
     else
       std::memmove(dp, sp, n);
+    ::banjo::hot::Card(base, d, n);
   }
   ctx.r4.u64 = s64 + n64;
   ctx.r5.u64 = n64 - head;
