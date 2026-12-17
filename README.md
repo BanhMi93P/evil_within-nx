@@ -241,7 +241,6 @@ Requires Windows toolchain setup with LLVM Clang, [devkitPro](https://devkitpro.
 ## Contributors
 
 - **[BanhMi93P](https://github.com/BanhMi93P)**
-- **[ChanseyIsTheBest](https://github.com/ChanseyIsTheBest)**
 
 ### Upstream Projects & Libraries
 
