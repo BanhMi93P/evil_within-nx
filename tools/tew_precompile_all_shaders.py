@@ -22,6 +22,30 @@ if TOOLS_DIR not in sys.path:
 import deko3d_variant_cache as dvc  # noqa: E402
 
 
+def _core_non_onex_specs(glsl, default_ids, out_count, all_plain, pf_conv_defaults):
+    non_onex = all_plain & 0x7FFFFFFF
+    if not non_onex or non_onex == all_plain:
+        return []
+    core = [
+        {926: non_onex},
+        {903: 8, 926: non_onex},
+        {903: 8, 909: 1, 926: non_onex},
+        {901: 65520, 903: 8, 909: 1, 926: non_onex},
+        {901: 61440, 903: 8, 909: 1, 926: non_onex},
+    ]
+    if 'dFdxCoarse' in glsl or 'out_var_SV_Target1' in glsl or out_count == 1:
+        core.extend([
+            {901: 65520, 903: 8, 926: non_onex},
+            {901: 61440, 903: 8, 926: non_onex},
+            {901: 65280, 903: 8, 909: 1, 926: non_onex},
+        ])
+    out = list(core)
+    if pf_conv_defaults:
+        for ps_sp in core:
+            out.append({**ps_sp, **pf_conv_defaults})
+    return out
+
+
 def _unique(seq):
     out = []
     for x in seq:
@@ -228,6 +252,9 @@ def build_specs_for_shader(prefix, glsl, defaults, logged_specs, pc_masks=None):
                 for ps_sp in plain_specs:
                     if 926 in ps_sp:
                         specs.append({**ps_sp, **conv_map})
+        # Precompile core non-1x (bit 31 cleared on 926 -> g_sasrtOneX = false) variants for 540p/600p
+        # so generic() fallback and common alpha/early-Z/VT passes hit cache without runtime uam stalls.
+        specs.extend(_core_non_onex_specs(glsl, default_ids, out_count, all_plain, pf_conv_defaults))
 
     seeds = list(logged_specs)
     for m906 in sorted(pc_masks or ()):
@@ -278,6 +305,8 @@ def main():
     ap.add_argument('--logged', default=os.path.join(TOOLS_DIR, 'tew_logged_variants.json'))
     ap.add_argument('--pc-list', default=os.path.join(os.path.dirname(ROOT), 'temp', 'build_pc', 'pipeline_list.bin'))
     ap.add_argument('--fresh', action='store_true', help='rebuild cache from scratch without reading existing .bin')
+    ap.add_argument('--non-onex-only', action='store_true',
+                    help='only hash and compile missing core non-1x PS variants into existing .bin')
     ap.add_argument('--jobs', type=int, default=max(1, (os.cpu_count() or 4) - 2))
     a = ap.parse_args()
 
@@ -297,7 +326,7 @@ def main():
         sys.exit(f'tew_precompile_all_shaders: no glsl files in {a.glsl}')
 
     glsl_cache = {name: open(os.path.join(a.glsl, name), 'rb').read().decode('utf-8') for name in files}
-    pc_vs_905, pc_ps_906 = load_pc_list(a.pc_list, glsl_cache)
+    pc_vs_905, pc_ps_906 = ({}, {}) if a.non_onex_only else load_pc_list(a.pc_list, glsl_cache)
     if pc_vs_905 or pc_ps_906:
         print(f'tew_precompile_all_shaders: PC pipeline list yielded {sum(len(v) for v in pc_vs_905.values())} '
               f'(VS,905) and {sum(len(v) for v in pc_ps_906.values())} (PS,906) masks from {a.pc_list}')
@@ -306,11 +335,29 @@ def main():
     todo = {}
     for name in files:
         prefix = name[:2]
+        if a.non_onex_only and prefix != 'ps':
+            continue
         stage = 'vert' if prefix == 'vs' else 'frag'
         glsl = glsl_cache[name]
         defaults = dvc.spec_defaults(glsl)
-        pc_masks = pc_vs_905.get(name) if prefix == 'vs' else pc_ps_906.get(name)
-        for spec in build_specs_for_shader(prefix, glsl, defaults, logged_map.get(name, []), pc_masks):
+        if a.non_onex_only:
+            default_ids = {cid for cid, _ in defaults}
+            if 926 not in default_ids:
+                continue
+            pf_slots = sorted({int(x) for x in re.findall(r'\bg_sasrtPlainFetch >> (\d+)u', glsl)})
+            all_plain = (1 << 31) | sum(1 << r for r in pf_slots)
+            out_count = len(re.findall(r'layout\(location = \d\) out vec4 out_var_SV_Target\d+\s*;', glsl))
+            pf_conv_defaults = {950 + r: 32768 for r in pf_slots if r < 8 and (950 + r) in default_ids}
+            for r in range(8):
+                if (958 + r) in default_ids:
+                    pf_conv_defaults[958 + r] = 128
+                if (966 + r) in default_ids:
+                    pf_conv_defaults[966 + r] = 128
+            spec_list = _core_non_onex_specs(glsl, default_ids, out_count, all_plain, pf_conv_defaults)
+        else:
+            pc_masks = pc_vs_905.get(name) if prefix == 'vs' else pc_ps_906.get(name)
+            spec_list = build_specs_for_shader(prefix, glsl, defaults, logged_map.get(name, []), pc_masks)
+        for spec in spec_list:
             defines = dvc.variant_defines(defaults, spec)
             if (name, defines) in seen_variants:
                 continue

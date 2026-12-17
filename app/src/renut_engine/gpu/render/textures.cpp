@@ -1264,6 +1264,9 @@ bool Create(HostTexture &t, const TextureFetch &fetch, bool render_target,
   }
   if (render_target || (own_format && IsDeko3D() && t.stacked))  // asura-nx
     desc.flags |= plume::RenderTextureFlag::RENDER_TARGET;
+  if (render_target && w == 160 && h == 64 && format == plume::RenderFormat::R16G16B16A16_FLOAT &&
+      t.guest_format == GpuTextureFormat::Fmt8_8_8_8)
+    desc.flags |= plume::RenderTextureFlag::NO_COMPRESSION;
   // banjo-nx (2026-10-20): whether the game uses stacked (2D array) or volume textures at all, once each (SASRT's
   // deko3d findings: plume's 2D view of a 2D array, and 3D images; docs/deko3d-port-faq.md).
   if (t.dimension == TextureDimension::Tex3D) {

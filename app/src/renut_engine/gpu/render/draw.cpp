@@ -26102,8 +26102,11 @@ void CompleteFeedbackReadbacksLocked(uint32_t slot) {
 }
 
 bool ReadbackDestination(const HostTexture *dest) {
-  return banjo::renut_gpu::ResolveReadbackOn() && dest && dest->width == 1 && dest->height == 1 &&
-         dest->host_format == plume::RenderFormat::R32_FLOAT;
+  if (!banjo::renut_gpu::ResolveReadbackOn() || !dest)
+    return false;
+  if (dest->width == 1 && dest->height == 1 && dest->host_format == plume::RenderFormat::R32_FLOAT)
+    return true;
+  return FeedbackReadbackDestination(dest);
 }
 
 void QueueResolveReadbackLocked(VideoState &s, HostTexture *dest, uint32_t slice, uint32_t z, u32 level,
@@ -26117,7 +26120,8 @@ void QueueResolveReadbackLocked(VideoState &s, HostTexture *dest, uint32_t slice
     QueueFeedbackReadbackLocked(s, dest, src, dest_x, dest_y, dest_format, dest_texture_va);
     return;
   }
-  if (!ReadbackDestination(dest) || !dest->texture || slice || z || level || !dest->base_page)
+  if (!ReadbackDestination(dest) || dest->width != 1 || dest->height != 1 || !dest->texture || slice || z || level ||
+      !dest->base_page)
     return;
   std::vector<ResolveReadback> &list = g_resolve_readbacks[s.frame];
   if (list.size() >= kReadbackCount)

@@ -243,6 +243,11 @@ RenderScale SurfaceRenderScale(const d3d::SurfaceDesc &desc, RenderScale resolut
     return resolution.Times(2);
   if (IsPostProcessBuffer(desc, width, height))
     return {};  // the console's
+  // TEW: keep 160x256 VT feedback / GPU particle simulation targets (4014C0C0, 128x256 401FF520)
+  // and their 160x64 feedback resolve destination (401FCC40) at exact 1x guest resolution so
+  // MegaTexture page-request readbacks and particle state stay 1:1 at 540p/600p.
+  if (!d3d::IsDepthFormat(desc.Format) && width <= 160 && height <= 256)
+    return {};
   // asura-nx (asura_renut_stacked_resolve_alias, textures.cpp): colour-grading LUT targets (e.g. UE3 16x512 tiled
   // stacked-slice resolve target) kept at exact 1x guest texels so the stacked 2D array slice copies align 1:1.
   static const bool lut_targets_1x = REXCVAR_QUERY(bool, asura_renut_stacked_resolve_alias);

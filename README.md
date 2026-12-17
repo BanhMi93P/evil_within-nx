@@ -51,7 +51,7 @@ Extract the release package to the root of your Switch SD card (`sdmc:/`), then 
 sdmc:/switch/evil_within-nx/
   evil_within-nx.nro         <- Main recompiled Nintendo Switch executable (PGO + LTO Release)
   evil_within-nx.toml        <- Release settings (tuned defaults, file logging & profiling OFF)
-  deko3d_shaders.bin         <- Precompiled Maxwell DKSH shader cache (42,439 variants)
+  deko3d_shaders.bin         <- Precompiled Maxwell DKSH shader cache (48,729 variants)
   game/                      <- Your extracted Xbox 360 TEW dump (default.xex, base/, virtualtextures/, ...)
   update/                    <- Required TU5 STFS package (tu00000001_00000000) or extracted Default.xexp + patch/
   dlc/                       <- Optional: place raw Xbox 360 TEW STFS DLC packages here
@@ -105,10 +105,10 @@ Use the tables below to verify that your release files and Xbox 360 inputs match
 
 | File | Size | SHA-256 | MD5 |
 | --- | --- | --- | --- |
-| `evil_within-nx-v1.0.0.zip` | `152,157,995 B` (`145.11 MiB`) | `2ef1dd21c1b83f8daf978a7ba8d5f30965c6133678cfec9c3e0fc394eeee1e58` | `a87820c7e48f00d2813cb3f15796efb9` |
-| `evil_within-nx.nro` (`PGO+LTO Release`) | `122,408,675 B` (`116.74 MiB`) | `3c557cd42e2e44c83fe529fb0a329c914b0e207a17265845f712507b9ab956b9` | `edd19468803f721df860a020355390fb` |
+| `evil_within-nx-v1.0.0.zip` | `158,508,727 B` (`151.17 MiB`) | `25f81011f9f61b67550ee8a038c2d616eb9368974a73cef6d2a2fdd0b58be4a8` | `bd606b38e71703be6a230f9f50124b32` |
+| `evil_within-nx.nro` (`PGO+LTO Release`) | `122,412,771 B` (`116.74 MiB`) | `501b3b5281ad1ef2b3179306842300d61eec81748f362b5ec84ecd3f7318e721` | `2e501a18cc49b5629ac6635195f1edb8` |
 | `evil_within-nx.toml` (release defaults, logs OFF) | `2,704 B` | `158d4ab488f2efd539a5d3ac1e8efff64151b24341074af5673db06c700dc730` | `940cfc1f8f6e0153f47d3e046838e11c` |
-| `deko3d_shaders.bin` (`42,439` Maxwell DKSH variants) | `272,679,020 B` (`260.05 MiB`) | `02afd971db653b84b2f439edf82a2d415601fd4e5f7f1679ca349ab8777608f1` | `57542d0cc5eb0f7876b07116453fb9ec` |
+| `deko3d_shaders.bin` (`48,729` Maxwell DKSH variants) | `288,772,676 B` (`275.40 MiB`) | `9886c73a55e05dd06004f921b2fcfc8e7d4cd641b14fc330b1c13f7fc26052c7` | `0f66b277fae8845de0e38fcc857628af` |
 
 </div>
 
@@ -215,7 +215,7 @@ Higher CPU/GPU/RAM clocks on Switch typically require **Nintendo Switch OC Suite
 - **Static Recompilation + PGO + LTO (`ultimate-795`):** [ReXGlue](https://github.com/rexglue/rexglue-sdk) statically recompiles **The Evil Within TU5** PowerPC code into ARM64 C++ paired with **`1,865`** register-localized hot functions (`SASRT_HOT_IN_PLACE=ON`), Profile-Guided Optimization (**753 `.gcda` files**, verified **0 missing / 0 mismatched** functions across `1,661` renderer functions), and **12-job ARM64 LTO**.
 - **Hand-Written Native Audio/Core Hooks:** `XAudio` / `XMA` threads promoted onto Core `3` (`banjo_system_core_xma = true`), with clean native audio resampling preventing crackle under load.
 - **MegaTexture & Lighting Fixes:** Fixed `R5G6B5` virtual page table decoding, dirty-row texture uploads for MegaTexture tiles, signed Xenos loop constant count handling (fixing 4x darkness & volumetric lighting), and guarded 256-byte fetch-lead boundary checks on triple-buffered `idJointBuffer` skinning draws.
-- **Zero-Stall Shader Cache:** `610` Xbox 360 shaders translated offline + **`42,439`** precompiled Maxwell DKSH variants bundled in `deko3d_shaders.bin` (eliminating runtime `uam` shader compile stalls).
+- **Zero-Stall Shader Cache:** `610` Xbox 360 shaders translated offline + **`48,729`** precompiled Maxwell DKSH variants bundled in `deko3d_shaders.bin` (eliminating runtime `uam` shader compile stalls across `720p`, `600p`, and `540p`).
 
 ---
 
