@@ -1,159 +1,258 @@
-<h1 align=center>renut_nx_ultimate_base</h1>
+<p align="center">
+  <a href="https://ko-fi.com/banhmi93p"><img src="https://ko-fi.com/img/githubbutton_sm.svg" alt="Support me on Ko-fi"></a>
+</p>
 
-<p align=center>The Renut renderer for Nintendo Switch ports of Xbox 360 games, with every universal fix and optimisation of the ports so far in one place.</p>
+<div align=center>
 
-Each Switch port of an Xbox 360 game here (Banjo-Kazooie: Nuts & Bolts, Kameo, Halo 3, Viva Piñata, Ridge Racer 6, Sonic &
-All-Stars Racing Transformed, Blur, Pac-Man CE DX, Bangai-O HD and the others) carries its own copy of
-[reNut](https://github.com/masterspike52/reNut)'s Direct3D-level renderer on deko3d, and each copy fixed things the others
-never met. This repository puts them together: [katamari-nx](https://github.com/ChanseyIsTheBest/katamari-nx) 1.0.1 with
-the universal fixes and optimisations of the other ports applied to it, port by port, each with its source, its tests and
-its switch. A new port starts from here instead of from one game's copy.
-
-> [!NOTE]
-> As checked in, this builds **Beautiful Katamari**: the game layer (code generation manifest, hooks, keys, hand-written
-> functions) is katamari-nx's. The renderer, the shader translator, plume, the SDK and the tools are the shared part. You
-> need your own copy of a game to build anything; this repository holds no game files and no code generated from a game.
-
-## What's in it
-
-Every fix, with its source port and commit, the evidence for it, how it was tested here and its switch, is in
-[docs/ultimate-fixes.md](docs/ultimate-fixes.md); [docs/changelog.md](docs/changelog.md) has one line per port. In short:
-
-<div align="center">
-
-| Area | What the base has | From |
-| --- | --- | --- |
-| Clipping, geometry, depth | the user clip enable at every command list, the game's clip plane for every vertex shader, both cull bits, vertex kill only when every vertex is killed; strip restarts, export-only shaders, finite vertex floats, missing inputs; the game's depth bias, compressed depth decompressed before a read, the EDRAM depth restore; `invariant gl_Position` so depth-equal passes cover the same pixels | rr6-nx, kameo-nx, vivapinata-nx, keflings-nx, halo3-nx, sasrt-nx, dishonored-nx |
-| Textures, targets, resolves | the fetch constant over SetTexture's pointer, fetch signs, exponents and integer formats, volumes, DXT3A; Kameo's hand-overs, gamma targets, 16-bit fixed targets, one EDRAM view through another, resolves that keep their target, occlusion queries; the 7e3 clamp; zero-level textures watched until their data comes | rr6-nx, kameo-nx, halo3-nx, sasrt-nx, vivapinata-nx, blur-nx, dishonored-nx |
-| Command buffers, memexport | replays inheriting the running device, recorded shader binds, memexport in place, tiles run once for every predicated tile | halo3-nx, sasrt-nx, vivapinata-nx |
-| Shader translator and passes | each fetch's own filters and LOD bias, the cube op, tessellation, indexed literals, raw vertex fetch; the fetch spec, plain fetches, the shader rounds (GPU items with in-run A/B targets), early alpha kill, the vertex fetch types | vivapinata-nx, kameo-nx, sasrt-nx, banjo-nx, feedingfrenzy-nx, dishonored-nx |
-| Renderer speed | small captures, the stream cache, NEON delta masks, the texture memo, specialised pipelines, resolves skipped or copied, the render queue as a lock-free ring, dynamic resolution, SMAA | bangaio-nx, kameo-nx, sasrt-nx, vivapinata-nx, sa2-nx, dishonored-nx |
-| Generated code and machine copies | the post-codegen passes (flush-mode flow, single floats, vector forms, dcbz as DC ZVA, stack forwarding); machine copies of hot functions in place, with whole-program register liveness and a guard that compares them with the original; the [memory predictor](docs/memory-predictor.md), which fetches a game's data before it asks | banjo-nx, sa2-nx, sasrt-nx, blur-nx, katamari-nx |
-| Hand-written natives | [natives/](natives/README.md): every port's, 281 from 29 games, with a finder that lists the ones a new game's code has (reference code, not built) | every port, F3NX, nier-nx, blacklight_reswitch |
-| Memory, threads, audio, SDK | a memory governor, guest thread stacks pooled (8 MB each), the SDK in the Switch's LTO and PGO, event waits on an address, lock-free XMA kicks (off), the XMA frame cache, rumble, guest sign-in for players 2-4, the time asleep not reaching the game, multi-disc games, LZ4-packed game files | sasrt-nx, blur-nx, feedingfrenzy2-nx, mk9-nx, ds3-nx, LostOdysseyRecomp |
+<img src="tools/switch/icon/icon.jpg" alt="The Evil Within" width="30%">
 
 </div>
 
-Each fix keeps its source port's switch name. Nearly all are on by default; [docs/off-by-default.md](docs/off-by-default.md)
-lists the ones that are not and why (a fix one game needs that breaks another's picture, a faster form that is not exact,
-a speed-up the console measured as slower, a trial). Any of them can be set from a game's toml.
+<h1 align=center>The Evil Within — Nintendo Switch (deko3d)</h1>
 
-## Defaults a new port settles
+<p align=center>Static recompilation of <b>The Evil Within (Xbox 360, TU5)</b> running natively on Nintendo Switch via <b>ReXGlue</b> and <b>reNut's deko3d backend</b> (<code>evil_within-nx.nro</code>) with built-in TU5 & DLC STFS installer, PGO+LTO optimization, and precompiled Maxwell shaders.</p>
 
-- **SMAA is on** (`banjo_renut_smaa`) but runs only right after the draw whose pixel shader is listed in
-  `banjo_renut_smaa_after_ps`: until a game lists its own final composite (the last full-screen draw before the HUD), the
-  10 s log line says "SMAA ... 0 frames". `banjo_renut_diag_draw_log_s` logs a frame's draws to find it.
-- **MSAA is off** (`msaa_level` 1). A game's own sample count changes its picture: the port's decision.
-- **The keys of off-by-default.md section 1** fix one game's picture and break another's: a game turns one on only after
-  its own comparison shows the same fault.
-- **The machine copies' register liveness** relies on the 360 calling convention: check it on the game with
-  `tools/cc_entry_census.py` and `tools/cc_exit_census.py` ([docs/building.md](docs/building.md)).
-- **Guest thread stacks are 8 MB** (`switch_guest_stack_mb`); a game with deep recursion sets 16.
-- **Translator and pass changes** take effect when the game's shader package is made again; before a console
-  measurement, build its DKSH cache (`tools/deko3d_variant_cache.py`) so a first run does not compile while it draws.
+> [!NOTE]
+> **You need your own copy of the game.** This repository contains no game files, no decrypted executables, no shaders compiled from copyrighted sources beyond runtime shader cache keys, and no recompiled code generated from the game. Everything derived from your copy is generated on your own PC when building.
 
-## State
+---
 
-> [!WARNING]
-> The base (Beautiful Katamari) runs on a real console, last on 2026-12-12 with ports 739-752, but most ports here were
-> not measured there one by one: their rows in [docs/ultimate-fixes.md](docs/ultimate-fixes.md) say what was run, and many
-> carry their source port's console measurements.
+## Table of Contents
 
-- Every port builds for the Switch (the everyday NRO, a guard NRO and an LTO + PGO NRO) and for the PC.
-- Each was tested here with Beautiful Katamari: the PC verify (the CPU verify and the guard on every machine copy:
-  0 differences), Ryujinx runs, the shader difftests for the shader passes, as its row in ultimate-fixes.md says. Menus,
-  the hub and a new game through to the practice room run with no errors logged, and the Switch build's picture matches
-  the PC's.
-- Katamari does not record command buffers, use memexport, draw 7e3 targets or bind textures by fetch constant alone, so
-  the fixes for those are only build-tested here; their source ports tested them.
-- The PGO profile in `pgo/` is katamari-nx 1.0.0's (the hooked form, no SDK counts); `pgo-inplace/` (the in-place copies'
-  profile) is empty: a port trains its own.
+1. [How to Install](#how-to-install)
+2. [Sphaira 39-Bit NSP Forwarder & 4-Core Unlock](#sphaira-39-bit-nsp-forwarder--4-core-unlock)
+3. [Title Update (TU5) & Optional DLC Installer](#title-update-tu5--optional-dlc-installer)
+4. [Verified File Sizes & Checksums](#verified-file-sizes--checksums)
+5. [Controls (Optimized for Nintendo Switch)](#controls-optimized-for-nintendo-switch)
+6. [In-Game Settings Menu & Graphics Options](#in-game-settings-menu--graphics-options)
+7. [Performance, Clocks & Recommended Overclock](#performance-clocks--recommended-overclock)
+8. [How It Works](#how-it-works)
+9. [Build](#build)
+10. [Contributors](#contributors)
+11. [Legal](#legal)
 
-## Starting a port from it
+---
 
-[docs/porting-a-360-game-prompt.md](docs/porting-a-360-game-prompt.md) is the whole order of work, as a prompt for a
-coding-agent session. In short:
+## How to Install
 
-1. Swap the game layer: `app/renut_manifest.toml` (the code generation config), the game's keys and fixes
-   (`app/src/katamari_*`, `app/src/cpu/hot`), its tomls (`app/katamari_switch*.toml`, `tools/make_katamari_tomls.py`,
-   `dist/switch/katamari-nx`) and its icon.
-2. Bind the D3D hooks to your game's own functions. They are bound to Katamari's addresses (XDK 2.0.5632); a game on
-   another XDK needs its own device layout ([docs/xdk-notes.md](docs/xdk-notes.md) has what ports at XDK 2.0.11164 met).
-   Some hook bodies wait for a game's own function ([docs/ultimate-fixes.md](docs/ultimate-fixes.md), "Needs the game's
-   own function address").
-3. Build as [docs/building.md](docs/building.md) describes: the PC build first (it runs the code generator and the
-   post-codegen steps, and builds the shader translator), then the shaders, then the NRO; then the tests.
-4. Settle the defaults above, then make its web installer from
-   [renut_nx_ultimate_installer](https://github.com/ChanseyIsTheBest/renut_nx_ultimate_installer).
+> [!IMPORTANT]
+> **Required Xbox 360 Game Version:** You must use the exact matching retail release listed below — other regional editions (e.g. European/PAL, Japanese/Biohazard, German) have different `Media ID` / `default.xex` / TU5 binaries and will **not** work:
+> - **Release / Region:** `The Evil Within (USA) (En,Fr,Es)` — Xbox 360 Retail, **NTSC-U (`0x000000FF`)**
+> - **Title ID:** `425307F4`
+> - **Media ID:** `32232F34`
+> - **Base Executable:** `default.xex` (Base `0.0.0.1`)
+> - **Required Title Update:** **Title Update 5 (TU5)** — `tu00000001_00000000` (`425307F4`)
+>
+> Verify your files against [Verified File Sizes & Checksums](#verified-file-sizes--checksums) below.
+
+Extract the release package to the root of your Switch SD card (`sdmc:/`), then copy your extracted Xbox 360 **The Evil Within (USA) (En,Fr,Es)** game files into `sdmc:/switch/evil_within-nx/game/` (or `game_root/`):
+
+```text
+sdmc:/switch/evil_within-nx/
+  evil_within-nx.nro         <- Main recompiled Nintendo Switch executable (PGO + LTO Release)
+  evil_within-nx.toml        <- Release settings (tuned defaults, file logging & profiling OFF)
+  deko3d_shaders.bin         <- Precompiled Maxwell DKSH shader cache (42,439 variants)
+  game/                      <- Your extracted Xbox 360 TEW dump (default.xex, base/, virtualtextures/, ...)
+  update/                    <- Required TU5 STFS package (tu00000001_00000000) or extracted Default.xexp + patch/
+  dlc/                       <- Optional: place raw Xbox 360 TEW STFS DLC packages here
+```
+
+> [!NOTE]
+> The release `evil_within-nx.toml` disables file logging and CPU/GPU/stack profiling (`log_level = "off"`, `banjo_show_profiler = false`, `banjo_cpu_profiler = false`, `banjo_stall_watch_seconds = 0`, `switch_profile_stacks = false`, `switch_perf_count_calls = false`, `renut_gpu_profile = 0`) for zero SD card logging overhead during gameplay. If you previously ran a test build, delete any old `logs/` or `pgo/` folders inside `sdmc:/switch/evil_within-nx/`.
+
+---
+
+## Sphaira 39-Bit NSP Forwarder & 4-Core Unlock
+
+**Album applet mode does not have enough memory.** Launch the port via a **39-bit NSP forwarder created with Sphaira** (recommended — unlocks 4-core CPU mode) or full-RAM Title Takeover (`R` + launch any installed game -> hbmenu, 3 cores).
+
+### Step-by-Step Sphaira Setup (39-Bit + 4-Core Unlock)
+
+1. Open **Sphaira** on your Nintendo Switch (via Title Takeover or Homebrew Menu).
+2. Navigate to `sdmc:/switch/evil_within-nx/` and select `evil_within-nx.nro`.
+3. Open **Options -> Install Forwarder** (NSP forwarder creator):
+   - Make sure **39-bit address space** is enabled (default in current Sphaira forwarder builder; required for Xbox 360 memory mapping).
+   - Set the title name (e.g. `The Evil Within`) and install to your Home Menu.
+4. **Activate 4-Core Mode (Two-Launch Flow):**
+   - `evil_within-nx.toml` runs with `four_core_mode = true` by default (`banjo_system_core_xma = true`, `banjo_system_core_uam = true`).
+   - **1st launch:** Start the forwarder from the Home Menu. The runtime detects its forwarder Title ID and automatically writes `sdmc:/atmosphere/contents/<ForwarderTitleID>/exefs/main.npdm` granting access to CPU Cores `0–3`.
+   - **Close and relaunch once:** Exit the app and launch the forwarder a **2nd time** so Atmosphère loads the newly written `main.npdm`.
+   - All launches from the 2nd launch onward run across **4 CPU cores** (Cores `0–2` handle Main Game, MegaTexture streaming, and Render threads; Core `3` handles XMA audio decoding and background `uam` work).
+   - *Note:* If you run through standard hbmenu / Title Takeover instead of a Sphaira forwarder, the port still boots cleanly in 3-core mode.
+
+---
+
+## Title Update (TU5) & Optional DLC Installer
+
+- **Required Title Update:** **Title Update 5 (TU5, Title ID `425307F4`)** — required for executable hooks, stability fixes, and all post-launch DLC support.
+- **How to install TU5:** Copy either the raw Xbox 360 TU5 STFS package (`tu00000001_00000000`) OR already-extracted TU5 files (`Default.xexp`, `patch/p1.tpr..p4.tpr`) into `sdmc:/switch/evil_within-nx/update/` (or `Update/`).
+- **Optional DLC (`dlc/`):** Drop raw Xbox 360 TEW STFS DLC packages into `sdmc:/switch/evil_within-nx/dlc/`. Supported packs:
+  - *The Fighting Chance Pack* (`1903C99F5378E2DCD40994D3AC8D027F563BB33242`)
+  - *The Assignment* (`C640AE6FBCF5F31808E6AF24708140F9FE2DC07342`)
+  - *The Consequence* (`69DE38002B05CA2F7CF7EB43CE5E9F2E01DF02DE42`)
+  - *The Executioner* (`5A649DF1DCE6C0A165032B4A9A3DABCF0BC2D39742`)
+- **Automatic on startup:** On boot, a 4-second startup splash and built-in STFS installer automatically unpacks any queued `update/` and `dlc/` STFS packages and deletes the raw STFS files once verified (`tew_keep_stfs = false`) to save SD card space.
+
+---
+
+## Verified File Sizes & Checksums
+
+Use the tables below to verify that your release files and Xbox 360 inputs match the tested build.
+
+### Release Distribution Files (`switch/evil_within-nx/`)
+
+<div align="center">
+
+| File | Size | SHA-256 | MD5 |
+| --- | --- | --- | --- |
+| `evil_within-nx-v1.0.0.zip` | `152,158,026 B` (`145.11 MiB`) | `197d075e6b6ae3c363b47e70d00a915a7a5cd639e7befdf46fe0fbcd8ab25773` | `62e472b0ddb221cb422e68c1f0a84eb4` |
+| `evil_within-nx.nro` (`PGO+LTO Release`) | `122,408,675 B` (`116.74 MiB`) | `7f479a17cf62d9eacfa11692f50afbed20a0e1c9b3dee4604f27ddb55a7eb84f` | `7dfb934aafe567e8205201331fe48672` |
+| `evil_within-nx.toml` (release defaults, logs OFF) | `2,704 B` | `e4207817d3c10e2d7e02acb41fc2ba7aff2b9ddf08d977c2371ee2eadd1e0521` | `0c82d62f6d26d1a7676e1b81f1a59b4f` |
+| `deko3d_shaders.bin` (`42,439` Maxwell DKSH variants) | `272,679,020 B` (`260.05 MiB`) | `02afd971db653b84b2f439edf82a2d415601fd4e5f7f1679ca349ab8777608f1` | `57542d0cc5eb0f7876b07116453fb9ec` |
+
+</div>
+
+### Tested Base Executable (`game/`) & Required Title Update (`update/`)
+
+<div align="center">
+
+| File | Version / ID | Size | SHA-256 | MD5 |
+| --- | --- | --- | --- | --- |
+| `game/default.xex` | Base `0.0.0.1` (`425307F4` / `32232F34`) | `23,511,040 B` (`22.42 MiB`) | `3f8fa3e6212ebcfcdcab8ac834aced99ed6a9cab45d8e8e698f0ddc2347013bc` | `d4531d5d65be7e8a9ceb7e31c9c276d0` |
+| `update/tu00000001_00000000` | Title Update 5 STFS (`425307F4`) | `36,483,072 B` (`34.79 MiB`) | `a4f7ce79454814abb68560050ba2fb8835ed70c4576e52e02591f9921fb046a0` | `d286d628c0882939349786a2cf9c7ffc` |
+| `update/Default.xexp` *(extracted TU5)* | Title Update 5 Patch (`425307F4`) | `4,730,880 B` (`4.51 MiB`) | `cc149ca3fca2c8254932d8c142aac0330b686bef939f90dceb9889b64fd6cf3a` | `dbba23a40fbf8aedba3fbf746c6eccf5` |
+
+</div>
+
+---
+
+## Controls (Optimized for Nintendo Switch)
+
+Controls ship with `input_xbox_layout = false`, swapping **`A` ↔ `B`** and **`X` ↔ `Y`** to match Nintendo Switch face buttons naturally across both menus and gameplay:
+
+<div align="center">
+
+| Switch Input | Menu / Pause Screen | In-Game Action |
+| --- | --- | --- |
+| **`A`** *(Right)* | Confirm / Select | Action / Interact (Match Menu Confirm) |
+| **`B`** *(Bottom)* | Back / Cancel | Cancel / Sneak / Sprint *(varies by game preset)* |
+| **`X`** *(Top)* | Secondary Prompt | Equip / Inventory / Weapon Wheel |
+| **`Y`** *(Left)* | Tertiary Prompt | Reload / Melee |
+| **`ZL`** / **`ZR`** | Page / Trigger | Aim / Fire |
+| **`L`** / **`R`** | Tab / Bumper | Use / Syringe / Quick-Slot |
+| **Left / Right Stick** | Navigation / Camera | Move (Sprint on `LS` click) / Camera |
+| **D-Pad** | Navigation | Quick Weapon / Item Slots (`1–4`) |
+| **`+` (Plus)** | Pause / Confirm | Pause Menu |
+| **`−` (Minus)** | — | Objectives / Status |
+| **`+` + `−`** *(Hold together)* | **Open / Close In-Game Settings & Graphics Menu** | **Open / Close In-Game Settings & Graphics Menu** |
+
+</div>
+
+> [!TIP]
+> Prefer raw Xbox positional mapping? Set `input_xbox_layout = true` in `evil_within-nx.toml` or change `Controls Layout` live in `+` + `−` -> `Settings`. Custom menu combo options include `(+)+(-)`, `A+B+X+Y+L+R`, `L+R+(-)`, `L+R+(+)`, `ZL+ZR+(-)`, or `L3+R3`.
+
+---
+
+## In-Game Settings Menu & Graphics Options
+
+Hold **`+` + `−`** at any time to open the live overlay menu (saved automatically to `evil_within-nx.toml`).
+
+- **Real-Time Internal Resolution & Upscaling:**
+  - `540p (960x540)`, `600p (1072x603)`, or `720p (1280x720)` — switches cleanly in real time on close (`banjo_renut_render_height_handheld` / `_docked`).
+  - **Upscaling Filter (`banjo_renut_upscale_filter`):** `Nearest`, `Bilinear`, `FSR Full`, or **`FSR Lite`** *(Release Default)*.
+- **Live The Evil Within Engine Graphics Controls (`EvilWithin/Graphics`):**
+  - **`Char / NPC Shadows`** (`tew_char_shadows`): `Off`, `256`, **`384 (Default)`**, `512`, `768` — real-time dynamic character shadow resolution.
+  - **`World Shadows`** (`tew_env_shadows`): `Off`, **`576 (Default)`** (`576×384`), `768`, `960`, `1152`, `1344` (`1344×896`) — `Off` toggles live; changing atlas resolution requires restart so the shadow atlas buffers reallocate cleanly.
+  - **`Lantern Shadow`** (`tew_lantern_shadow`): `On` / **`Off` *(Default)*** — real-time.
+  - **`Film Grain`** (`tew_film_grain`): `Off`, `50%`, **`100% (Default)`** — real-time.
+  - **`Model LOD (CPU)`** (`tew_lod_down`): **`Default (0)`**, `Medium (1)`, `Low (2)`, `Lowest (3)` — real-time.
+  - **`Foliage (CPU/GPU)`** (`tew_foliage`): **`On` *(Default)*** / `Off` — real-time.
+  - **`World Props (CPU/GPU)`** (`tew_instances`): **`On` *(Default)*** / `Off` — real-time.
+  - **`VFX Particles (CPU/GPU)`** (`tew_vfx`): **`On` *(Default)*** / `Off` — real-time.
+  - **`Decals (CPU/GPU)`** (`tew_decals`): **`On` *(Default)*** / `Off` — real-time.
+  - **`Glare / Bloom (GPU)`** (`tew_glare`): **`On` *(Default)*** / `Off` — real-time.
+  - **`Lighting Blur (GPU)`** (`tew_lpp_blur`): **`On` *(Default)*** / `Off` — real-time.
+  - **`MegaTex Speed (CPU)`** (`tew_vt_ppf`): `16 (High)`, `8 (Balanced)`, **`4 (Default)`** — limits virtual texture transcode pages per frame to reduce CPU spikes.
+  - *Note on **Letterbox Bars**:* Use The Evil Within's built-in **Options -> Letterbox** toggle directly inside the game menu.
+- **Language & Achievements:** Available directly in the `+` + `−` overlay alongside FPS Counter / VSync (`renut_vsync = false` default).
+
+---
+
+## Performance, Clocks & Recommended Overclock
+
+- **Automatic Handheld GPU Boost:** `banjo_gpu_boost = true` requests the official Switch **460.8 MHz** handheld GPU profile out of the box (without altering EMC clocks).
+- **Recommended Overclock for Best Visuals & Frame Pacing:** While playable at lower clocks using `540p`/`600p` and tuned shadow/MegaTex settings, The Evil Within (id Tech 5 MegaTexture + dynamic lighting/skinning) is heavy on both Switch CPU and GPU and benefits significantly from overclocking:
+
+> [!IMPORTANT]
+> **Recommended Stable Overclock (Nintendo Switch):**
+>
+> <div align="center">
+>
+> | Component | Recommended Clock | Notes |
+> | --- | --- | --- |
+> | **CPU** | **`1428–1785 MHz`** | Boosts heavy ReXGlue ARM64 main thread & skinning/culling performance |
+> | **GPU** | **`460–768 MHz`** | Keeps 720p / 600p deko3d lighting, shadow & post-FX responsive |
+> | **RAM** | **`1331–1600 MHz`** | Memory bandwidth for MegaTexture virtual pages & vertex fetch buffers |
+>
+> </div>
+
+<details>
+<summary>Nintendo Switch Overclocking & Voltage Safety Guide (from switch-oc-suite / EOS)</summary>
+
+Higher CPU/GPU/RAM clocks on Switch typically require **Nintendo Switch OC Suite / EOS** or **`sys-clk`**:
+- **switch-oc-suite / EOS** (includes undervolt & higher Mariko/Erista clocks): [switch-oc-suite](https://github.com/hanai3Bi/Switch-OC-Suite) / [EOS Overclocking Guide](https://www.switch-eos.org/Guide/Overclocking/)
+- **sys-clk:** [RetroNX/sys-clk](https://github.com/retronx-team/sys-clk)
+
+> [!CAUTION]
+> **Overclock at your own risk.** Never exceed safe voltage/frequency limits for your Switch revision (Erista vs Mariko / OLED), monitor battery/SoC temperatures, and remember modded consoles risk bans if connected online without protection.
+
+</details>
+
+---
+
+## How It Works
+
+- **Static Recompilation + PGO + LTO (`ultimate-795`):** [ReXGlue](https://github.com/rexglue/rexglue-sdk) statically recompiles **The Evil Within TU5** PowerPC code into ARM64 C++ paired with **`1,865`** register-localized hot functions (`SASRT_HOT_IN_PLACE=ON`), Profile-Guided Optimization (**753 `.gcda` files**, verified **0 missing / 0 mismatched** functions across `1,661` renderer functions), and **12-job ARM64 LTO**.
+- **Hand-Written Native Audio/Core Hooks:** `XAudio` / `XMA` threads promoted onto Core `3` (`banjo_system_core_xma = true`), with clean native audio resampling preventing crackle under load.
+- **MegaTexture & Lighting Fixes:** Fixed `R5G6B5` virtual page table decoding, dirty-row texture uploads for MegaTexture tiles, signed Xenos loop constant count handling (fixing 4x darkness & volumetric lighting), and guarded 256-byte fetch-lead boundary checks on triple-buffered `idJointBuffer` skinning draws.
+- **Zero-Stall Shader Cache:** `610` Xbox 360 shaders translated offline + **`42,439`** precompiled Maxwell DKSH variants bundled in `deko3d_shaders.bin` (eliminating runtime `uam` shader compile stalls).
+
+---
 
 ## Build
 
-Windows, LLVM clang and the VS Build Tools for the PC build; devkitA64, libnx and deko3d from
-[devkitPro](https://devkitpro.org) for the Switch; Python; and your own copy of the game. The whole process is in
-[docs/building.md](docs/building.md).
+Requires Windows toolchain setup with LLVM Clang, [devkitPro](https://devkitpro.org) (`devkitA64`, `libnx` 4.10.0, `deko3d`), Python 3.11+, and your own legally dumped Xbox 360 copy of **The Evil Within (USA) TU5**. See [docs/building.md](docs/building.md) for base ReXGlue/renut_nx_ultimate_base build documentation.
 
 <div align="center">
 
 | Folder | Contents |
 | --- | --- |
-| `app/` | The game layer and the renderer (`app/src/renut_engine/gpu`), the shader translator (`app/thirdparty/reblue-XenosRecomp`), plume, the CMake project ([app/README.md](app/README.md)) |
-| `sdk/` | ReXGlue SDK with the Horizon layer and the code generator changes |
-| `tools/` | Code generation steps, build and test scripts, shader tools, the difftests (`tools/difftest`) |
-| `pgo/` | katamari-nx's PGO profile (counts of which code ran, no game code or data) |
-| `dist/` | The settings of the test builds |
-| `docs/` | The documentation (below; [docs/README.md](docs/README.md) is its index) |
-| `shaders/` | masseffect-nx's old shader tools, not used by Renut's build ([shaders/README.md](shaders/README.md)) |
+| `app/` | TEW runtime hooks, `tew_settings` live graphics menu, `tew_startup_overlay` TU5/DLC STFS installer, reNut deko3d renderer, and codegen configs (`1,865` hot functions) |
+| `sdk/` | ReXGlue SDK with Nintendo Switch (Horizon OS) layer, VFS save header lookup fix, and PPC-to-C++ code generator |
+| `tools/` | Shader precompiler (`tew_precompile_all_shaders.py`), PGO merge/verify helpers (`pgo_merge.py`, `pgo_profile_check.py`), and asset embedder |
+| `dist/` | Clean release template files (`evil_within-nx.toml`, SD quick-start `README.txt`) |
+| `docs/` | Porting notes, build guide, and renderer references |
 
 </div>
 
-## Documentation
+---
 
-| Page | What it is |
-| --- | --- |
-| [docs/README.md](docs/README.md) | The index: where to start for each task, and what each page is |
-| [docs/building.md](docs/building.md) | Building, code generation, the shaders, the Switch builds, PGO, the installer, tests |
-| [docs/porting-a-360-game-prompt.md](docs/porting-a-360-game-prompt.md) | Starting a new port from the base: the order of work and the rules |
-| [docs/ultimate-fixes.md](docs/ultimate-fixes.md) | Every fix the base took, with its source, evidence, tests and switch |
-| [docs/changelog.md](docs/changelog.md) | One line per port |
-| [docs/off-by-default.md](docs/off-by-default.md) | The switches that are off by default, and why |
-| [docs/optimising-functions.md](docs/optimising-functions.md) | The hot-function method: machine copies and hand-written natives (Katamari's numbers) |
-| [docs/hand-and-machine-optimising-guide.md](docs/hand-and-machine-optimising-guide.md) | sasrt-nx's guide to the same, with its later tools |
-| [docs/memory-predictor.md](docs/memory-predictor.md) | The memory predictor: a game's data fetched before it asks, and how to make a game's own rules |
-| [docs/sasrt-batch-cc2.md](docs/sasrt-batch-cc2.md) | The machine copies' register liveness and stack forwarding, and the calling-convention traps |
-| [docs/xdk-notes.md](docs/xdk-notes.md) | What ports at later XDKs met |
-| [docs/katamari-notes.md](docs/katamari-notes.md), [docs/codegen-crash-fixes.md](docs/codegen-crash-fixes.md) | katamari-nx's notes and crash fixes: the worked example |
-| [renut-nx's docs](https://github.com/ChanseyIsTheBest/renut-nx/tree/master/docs) | The method docs the base was built on: the renderer guide, the enhancements reference, deko3d, PGO and LTO |
+## Contributors
 
-## Credits
+- **[BanhMi93P](https://github.com/BanhMi93P)**
+- **[ChanseyIsTheBest](https://github.com/ChanseyIsTheBest)**
 
-- **ChanseyIsTheBest** — the ports and this base.
-- **[Tom Clay](https://github.com/rexglue/rexglue-sdk)** — the ReXGlue SDK, built on the work of the
-  **[Xenia](https://xenia.jp)** team.
-- **reNut and [masterspike52](https://github.com/masterspike52/reNut)** — reNut's Direct3D-level renderer (reused with its
-  author's permission); reNut's own contributors are credited in [app/README.md](app/README.md).
-- **[StevensND](https://github.com/StevensND/nfsmw-nx)** — nfsmw-nx: the Switch layer of the SDK and much of the method.
-- **[nebadasSwifty](https://github.com/nebadasSwifty/masseffect-nx)** — masseffect-nx.
-- **[hedge-dev](https://github.com/hedge-dev/XenosRecomp)** — XenosRecomp, the Xenos shader translator.
-- **[plume](https://github.com/renderbag/plume)** (from UnleashedRecomp), **[deko3d](https://github.com/devkitPro/deko3d)**
-  and **[uam](https://github.com/devkitPro/uam)** by fincs, with SwitchWakerHD's uam patches.
-- **[devkitPro](https://devkitpro.org) and [switchbrew](https://github.com/switchbrew/libnx)** — devkitA64 and libnx.
-- **[KhronosGroup](https://github.com/KhronosGroup/SPIRV-Cross)** — SPIRV-Cross.
-- The ports whose fixes are here: [renut-nx](https://github.com/ChanseyIsTheBest/renut-nx),
-  [katamari-nx](https://github.com/ChanseyIsTheBest/katamari-nx), [kameo-nx](https://github.com/ChanseyIsTheBest/kameo-nx),
-  [bangaio-nx](https://github.com/ChanseyIsTheBest/bangaio-nx), [pacman-nx](https://github.com/ChanseyIsTheBest/pacman-nx),
-  [keflings-nx](https://github.com/ChanseyIsTheBest/keflings-nx), [sa2-nx](https://github.com/ChanseyIsTheBest/sa2-nx),
-  [futari-nx](https://github.com/ChanseyIsTheBest/futari-nx),
-  [feedingfrenzy-nx](https://github.com/ChanseyIsTheBest/feedingfrenzy-nx), the Halo 3, Viva Piñata, Ridge Racer 6, Sonic &
-  All-Stars Racing Transformed, Blur and Feeding Frenzy 2 ports, [dishonored-nx](https://github.com/cznn999/dishonored-nx)
-  (cznn999), mk9-nx (Thorhax), ds3-nx (VasilkovND) and LostOdysseyRecomp.
-- The other libraries listed in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
+### Upstream Projects & Libraries
+
+- **[ReXGlue SDK](https://github.com/rexglue/rexglue-sdk)** (Tom Clay) & **[Xenia](https://xenia.jp)** — Xbox 360 static recompilation SDK & OS emulation foundation.
+- **[reNut (`renut_nx_ultimate_base`)](https://github.com/ChanseyIsTheBest/renut_nx_ultimate_base)**, **[plume](https://github.com/renderbag/plume)**, **[XenosRecomp](https://github.com/hedge-dev/XenosRecomp)** — Direct3D9/Xenos renderer & shader translation.
+- **[devkitPro](https://devkitpro.org)**, **[deko3d](https://github.com/devkitPro/deko3d)**, **[uam](https://github.com/devkitPro/uam)**, **[libnx](https://github.com/switchbrew/libnx)** — Nintendo Switch toolchain & Maxwell GPU libraries.
+- See [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) for complete license notices.
+
+---
 
 ## Legal
 
-No affiliation with Microsoft, Nintendo or any game's publisher. This repository contains no game files and no code
-generated from a game. Users must provide their own legally obtained copy, and everything made from it (`app/generated/`,
-the shaders) is made on their own computer. Running homebrew requires custom firmware, which violates Nintendo's ToS and can
-get a console banned — your call.
+This project has no affiliation with Tango Gameworks, Bethesda Softworks, ZeniMax Media, Microsoft, or Nintendo. This repository contains **no game files, no decrypted executables, no copyrighted assets, and no recompiled game code**. Users must supply their own legally obtained copy of **The Evil Within** for Xbox 360 (plus Title Update 5). Running homebrew on Nintendo Switch requires custom firmware; you are solely responsible for how you use it.
 
-Source code is provided under the GPL-3.0 License (see [LICENSE](LICENSE)), like the ports it builds on. The SDK keeps its
-BSD-3-Clause license (see [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)).
+Source code is licensed under **GPL-3.0** ([LICENSE](LICENSE)); the SDK retains its **BSD-3-Clause** license and shader tools keep **MIT** licensing (see [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)).
