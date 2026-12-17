@@ -21,6 +21,7 @@
 // files). The DLC installer is (2026-10-31, the user's 16 DLC packages): reNut upstream's, game-agnostic.
 #include "renut_engine/dlc_install.h"
 #include "tew_startup_overlay.h"
+#include "tew_settings.h"
 #include "profiler/profiler.h"
 #include "profiler/profiler_overlay.h"
 #include "game_menu.h"  // blur-nx (2026-11-18): the game menu (A+B+X+Y+L+R, F8)
@@ -167,6 +168,7 @@ public:
         RegisterShaderPrepScreen(drawer);
         // blur-nx (2026-11-18, the user's request): the game menu. Attached for good (its constructor adds it), it
         // asks for no ImGui frame while closed (WantsFrame), so the drawer builds none for it then.
+        tew::RegisterGameMenuRows();
         game_menu_ = std::make_unique<blur::GameMenuDialog>(drawer, config_path(), [this] { return runtime(); },
                                                             [this] { return immediate_drawer(); });
         startup_dialog_ = std::make_unique<tew::TewStartupDialog>(

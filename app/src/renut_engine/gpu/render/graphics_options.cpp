@@ -139,6 +139,12 @@ constexpr u32 kAmbientOcclusionEdramBase = 1864;
 constexpr u32 kGuestScreenHeight = 720;
 
 bool IsShadowMap(const d3d::SurfaceDesc &desc, u32 width, u32 height) {
+  if (d3d::IsDepthFormat(desc.Format)) {
+    // TEW D24FS8 shadow atlases and local shadow targets.
+    if ((width == 1344 && height == 896) || (width == 2016 && height == 672) ||
+        (width == 768 && height == 768))
+      return true;
+  }
   if (width != height)
     return false;
   if ((u32(desc.Format) & 0x3F) == kFormatD24S8)

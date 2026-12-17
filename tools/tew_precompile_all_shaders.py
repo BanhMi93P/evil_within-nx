@@ -22,7 +22,46 @@ if TOOLS_DIR not in sys.path:
 import deko3d_variant_cache as dvc  # noqa: E402
 
 
-def build_specs_for_shader(prefix, glsl, defaults, logged_specs):
+def _unique(seq):
+    out = []
+    for x in seq:
+        if x not in out:
+            out.append(x)
+    return out
+
+
+def load_pc_list(pc_list_path, glsl_cache):
+    """Collect observed (VS, 905) and (PS, 906) masks from a PC RNPL pipeline list."""
+    pc_vs_905, pc_ps_906 = {}, {}
+    if not pc_list_path or not os.path.isfile(pc_list_path):
+        return pc_vs_905, pc_ps_906
+    data = open(pc_list_path, 'rb').read()
+    if len(data) < 16 or data[:4] != b'RNPL':
+        return pc_vs_905, pc_ps_906
+    by_hash = {(f[:2], int(f[3:19], 16)): (f, txt) for f, txt in glsl_cache.items()}
+    at = 16
+    while at + 4 <= len(data):
+        sz = struct.unpack_from('<I', data, at)[0]
+        if at + 4 + sz > len(data):
+            break
+        vh, ph = struct.unpack_from('<QQ', data, at + 4)
+        vt = by_hash.get(('vs', vh))
+        pt = by_hash.get(('ps', ph))
+        if vt:
+            vname, vtxt = vt
+            out_m = dvc.location_mask(vtxt, dvc.LOC_OUT_RE)
+            in_m = dvc.location_mask(pt[1], dvc.LOC_IN_RE) if pt else 0
+            pc_vs_905.setdefault(vname, set()).add(out_m & in_m)
+            if pt:
+                pname, _ = pt
+                m906 = in_m & dvc.vs_zero_mask(vtxt)
+                if m906:
+                    pc_ps_906.setdefault(pname, set()).add(m906)
+        at += 4 + sz
+    return pc_vs_905, pc_ps_906
+
+
+def build_specs_for_shader(prefix, glsl, defaults, logged_specs, pc_masks=None):
     """Return list of specialization constant dicts for one VS or PS."""
     default_ids = {cid for cid, _ in defaults}
     if prefix == 'vs':
@@ -39,8 +78,36 @@ def build_specs_for_shader(prefix, glsl, defaults, logged_specs):
         if 1001 in default_ids:
             specs.append({904: 1, 929: 0, 932: 5, 1001: 0})
             specs.append({904: 1, 929: 0, 932: 5, 1001: 1})
-        for s in logged_specs:
-            specs.append(s)
+        seeds = list(logged_specs)
+        for m905 in sorted(pc_masks or ()):
+            seeds.append({905: m905, 929: 0})
+        c_932 = [None, 5] if 932 in default_ids else [None]
+        c_1001 = [None, 0, 1] if 1001 in default_ids else [None]
+        c_904 = [None, 1] if 904 in default_ids else [None]
+        for sp in seeds:
+            fetch_variants = [sp]
+            if any(920 <= k <= 923 for k in sp):
+                fetch_variants.append({k: v for k, v in sp.items() if not (920 <= k <= 923)})
+            for fv in fetch_variants:
+                for v932 in c_932:
+                    for v1001 in c_1001:
+                        for v904 in c_904:
+                            s = dict(fv)
+                            if v932 is None:
+                                s.pop(932, None)
+                            else:
+                                s[932] = v932
+                            if v1001 is None:
+                                s.pop(1001, None)
+                            else:
+                                s[1001] = v1001
+                            if v904 is None:
+                                s.pop(904, None)
+                            else:
+                                s[904] = v904
+                            if 929 in default_ids:
+                                s[929] = 0
+                            specs.append(s)
         return specs
 
     specs = [
@@ -162,16 +229,44 @@ def build_specs_for_shader(prefix, glsl, defaults, logged_specs):
                     if 926 in ps_sp:
                         specs.append({**ps_sp, **conv_map})
 
-    for s in logged_specs:
-        specs.append(s)
-        if 990 in default_ids and 990 not in s and 926 in s:
-            s_990 = dict(s)
-            s_990[990] = 3 if (out_count >= 2 or s.get(901) == 65280) else 1
-            specs.append(s_990)
-        if all_plain and 926 in s and pf_slots:
-            s_ap = dict(s)
-            s_ap[926] = all_plain
-            specs.append(s_ap)
+    seeds = list(logged_specs)
+    for m906 in sorted(pc_masks or ()):
+        seeds.append({906: m906})
+        seeds.append({901: 65520, 906: m906, 909: 1})
+
+    c_977 = [None, 1] if 977 in default_ids else [None]
+    for sp in seeds:
+        gen = {k: v for k, v in sp.items() if k not in (903, 926, 977) and not (950 <= k <= 973)}
+        specs.append(gen)
+        raw_990 = [sp.get(990)]
+        if 990 in default_ids:
+            raw_990.extend([None, 1])
+            if out_count >= 2:
+                raw_990.append(3)
+        c_990 = _unique(raw_990)
+        raw_926 = [None]
+        if all_plain:
+            raw_926.extend([all_plain, all_plain & 0x7FFFFFFF])
+        if 926 in sp:
+            raw_926.extend([sp[926], sp[926] & 0x7FFFFFFF])
+        c_926 = _unique(raw_926)
+        for v990 in c_990:
+            for v977 in c_977:
+                for v926 in c_926:
+                    convs = ({}, pf_conv_defaults, conv_defaults) if v926 is not None else ({},)
+                    for conv in convs:
+                        s = dict(gen)
+                        if v990 is not None:
+                            s[990] = v990
+                        else:
+                            s.pop(990, None)
+                        if v977 is not None:
+                            s[977] = v977
+                        if v926 is not None:
+                            s[903] = 8
+                            s[926] = v926
+                            s.update(conv)
+                        specs.append(s)
 
     return specs
 
@@ -181,6 +276,7 @@ def main():
     ap.add_argument('--glsl', default=os.path.join(ROOT, 'out', 'deko3d_shaders', 'glsl_opt'))
     ap.add_argument('--out', default=os.path.join(ROOT, 'out', 'deko3d_shaders', 'deko3d_shaders.bin'))
     ap.add_argument('--logged', default=os.path.join(TOOLS_DIR, 'tew_logged_variants.json'))
+    ap.add_argument('--pc-list', default=os.path.join(os.path.dirname(ROOT), 'temp', 'build_pc', 'pipeline_list.bin'))
     ap.add_argument('--fresh', action='store_true', help='rebuild cache from scratch without reading existing .bin')
     ap.add_argument('--jobs', type=int, default=max(1, (os.cpu_count() or 4) - 2))
     a = ap.parse_args()
@@ -200,14 +296,21 @@ def main():
     if not files:
         sys.exit(f'tew_precompile_all_shaders: no glsl files in {a.glsl}')
 
+    glsl_cache = {name: open(os.path.join(a.glsl, name), 'rb').read().decode('utf-8') for name in files}
+    pc_vs_905, pc_ps_906 = load_pc_list(a.pc_list, glsl_cache)
+    if pc_vs_905 or pc_ps_906:
+        print(f'tew_precompile_all_shaders: PC pipeline list yielded {sum(len(v) for v in pc_vs_905.values())} '
+              f'(VS,905) and {sum(len(v) for v in pc_ps_906.values())} (PS,906) masks from {a.pc_list}')
+
     seen_variants = set()
     todo = {}
     for name in files:
         prefix = name[:2]
         stage = 'vert' if prefix == 'vs' else 'frag'
-        glsl = open(os.path.join(a.glsl, name), 'rb').read().decode('utf-8')
+        glsl = glsl_cache[name]
         defaults = dvc.spec_defaults(glsl)
-        for spec in build_specs_for_shader(prefix, glsl, defaults, logged_map.get(name, [])):
+        pc_masks = pc_vs_905.get(name) if prefix == 'vs' else pc_ps_906.get(name)
+        for spec in build_specs_for_shader(prefix, glsl, defaults, logged_map.get(name, []), pc_masks):
             defines = dvc.variant_defines(defaults, spec)
             if (name, defines) in seen_variants:
                 continue

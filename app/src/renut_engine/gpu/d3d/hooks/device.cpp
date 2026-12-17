@@ -19,6 +19,7 @@
 #include "renut_engine/display_sync.h"
 #include "renut_engine/gpu/render/pipeline.h"  // banjo-nx (2026-10-20): SyncPipelineListLocked
 #include "renut_engine/gpu/render/draw.h"  // port 601: kDeviceOwnDeclarationBegin
+#include "tew_settings.h"
 #include <algorithm>
 #include <array>
 #include <atomic>
@@ -1038,6 +1039,7 @@ void D3DDevice_Swap_hook(u32 device_va, u32 front_buffer, u32 parameters) {
 #endif
   }
   renut::frame_stats::OnGameFrame();
+  tew::ApplyLiveSettings(REX_KERNEL_MEMORY() ? REX_KERNEL_MEMORY()->virtual_membase() : nullptr);
   native::HeaderSeqFrame();  // pgr4-nx (2026-12-10, A/B 598): the setters' header sequence, a frame on
   // blur-nx (2026-11-17): the game frames the captures' video waits on (banjo_video_s) and the D3D census reads, counted
   // here rather than in the Present hook (hooks/draw.cpp, which ends in this hook through native::Swap): Blur swaps
