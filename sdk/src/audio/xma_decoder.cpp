@@ -29,6 +29,9 @@
 #include <switch.h>  // blur-nx (2026-11-13, M-37): armGetSystemTick
 extern "C" int RexSwitchSystemCoreDutyCapPct(void);                  // deadpool-nx: threading_switch.cpp
 extern "C" void RexSwitchThrottleSystemCoreSlice(uint64_t active_ticks);
+extern "C" bool RexSwitchMoveCurrentThreadToSystemCore(int priority);
+extern "C" int RexSwitchSystemCoreMixerPriority(void);
+extern "C" void RexSwitchSetCurrentThreadPriority(int priority);
 #endif
 
 extern "C" {
@@ -597,6 +600,21 @@ void XmaDecoder::WriteRegister(uint32_t addr, uint32_t value) {
   register_file_[r] = value;
 
   if (r >= XmaRegister::Context0Kick && r <= XmaRegister::Context9Kick) {
+#if REX_PLATFORM_SWITCH
+    thread_local bool xma_kick_thread_promoted = false;
+    if (!xma_kick_thread_promoted) {
+      xma_kick_thread_promoted = true;
+      if (auto* cur = rex::system::XThread::GetCurrentThread(); cur && cur->is_guest_thread() && !cur->main_thread()) {
+        const int prio = RexSwitchSystemCoreMixerPriority();
+        if (RexSwitchMoveCurrentThreadToSystemCore(prio)) {
+          REXLOG_INFO("[audio] promoted XMA kick thread {:08X} to system core prio 0x{:X}", cur->thread_id(), prio);
+        } else if (prio >= 0) {
+          RexSwitchSetCurrentThreadPriority(prio);
+          REXLOG_INFO("[audio] elevated XMA kick thread {:08X} to prio 0x{:X}", cur->thread_id(), prio);
+        }
+      }
+    }
+#endif
     // Context kick command.
     // This will kick off the given hardware contexts.
     // Basically, this kicks the SPU and says "hey, decode that audio!"

@@ -1998,97 +1998,291 @@ void ApplyUnlocksLocked() {
 // at the next kick's flush, as a whole deferred upload is). The cards of its extent were just taken (ExtentClean said
 // written), so each page's serial says whether it was written since. False: nothing recorded, the caller uploads it
 // whole (a texture with levels, a 3D, stacked, tiled or block-compressed one, one under 16 rows, or most of it written).
-uint64_t g_row_uploads[3] = {};  // [0] row uploads, [1] rows sent, [2] rows the whole uploads would have sent
+// Re-uploads only the dirty block-row runs of a linear 2D dynamic texture (including block-compressed
+// caches and multi-mip linear textures such as MegaTexture page tables) whose guest pages were modified
+// according to store cards.
+uint64_t g_row_uploads[3] = {};  // [0] row uploads, [1] block-rows sent, [2] block-rows whole uploads would have sent
 bool UploadDirtyRowsLocked(HostTexture &t, const TextureFetch &fetch) {
   static const bool on = REXCVAR_GET(banjo_renut_dynamic_texture_rows);
   if (!on || !banjo::renut_gpu::StoreCardsOn() || banjo::renut_gpu::StoreCardsVerifyOn() || !t.uploaded ||
       t.read_interval == UINT64_MAX || !t.texture)
     return false;
-  if (t.mip_levels != 1 || t.depth != 1 || t.stacked || fetch.Tiled() || fetch.Dimension() != TextureDimension::Tex2D ||
-      t.info.decoded_blocks || t.info.block_size != 1 || t.info.host == plume::RenderFormat::UNKNOWN ||
-      t.height < 16 || t.alloc_width != t.width || t.alloc_height != t.height)
+  if (t.depth != 1 || t.stacked || fetch.Tiled() || fetch.Dimension() != TextureDimension::Tex2D ||
+      t.info.decoded_blocks || t.info.host == plume::RenderFormat::UNKNOWN ||
+      t.alloc_width != t.width || t.alloc_height != t.height)
     return false;
-  u32 block_width, block_height;
+  u32 block_width = 0, block_height = 0;
   FormatBlockSize(fetch.Format(), block_width, block_height);
-  const TextureLevelLayout layout = GetTextureLevelLayout(fetch, 0);
-  if (block_width != 1 || block_height != 1 || !layout.page || layout.in_tail || layout.pitch_texels < t.width)
+  const uint32_t bs = t.info.block_size;
+  if (block_width != bs || block_height != bs)
     return false;
-  const uint32_t pitch_bytes = layout.pitch_texels * t.info.guest_block_bytes;
-  const uint64_t base = (uint64_t(layout.page) << 12) + layout.offset;
-  const uint32_t rows = t.height;
-  const uint32_t first_page = u32(base >> 12), last_page = u32((base + uint64_t(rows) * pitch_bytes - 1) >> 12);
-  // The runs of rows over written pages; two runs fewer than 4 rows apart are one.
-  struct Run {
-    uint32_t y0, y1;
+  const uint32_t base_blocks_h = (t.height + bs - 1) / bs;
+  if (base_blocks_h < 16)
+    return false;
+
+  constexpr uint32_t kMaxCopies = 48;
+  struct DirtyCopy {
+    uint32_t level = 0;
+    uint32_t b0 = 0;
+    uint32_t b1 = 0;
+    uint32_t blocks_w = 0;
+    uint32_t row_pitch = 0;
+    TextureLevelLayout layout{};
+    uint64_t base_pa = 0;
   };
-  Run runs[16];
-  uint32_t run_count = 0, dirty_rows = 0;
-  for (uint32_t page = first_page; page <= last_page; ++page) {
-    if (GuestRangeCardsClean(GuestPhysicalPtr<const u8>(page << 12), 4096, t.read_interval))
-      continue;
-    const uint64_t p0 = uint64_t(page) << 12, p1 = p0 + 4096;
-    const uint32_t y0 = p0 > base ? u32((p0 - base) / pitch_bytes) : 0;
-    const uint32_t y1 = u32(std::min<uint64_t>(rows, (p1 - base + pitch_bytes - 1) / pitch_bytes));
-    if (y1 <= y0)
-      continue;
-    if (run_count && y0 <= runs[run_count - 1].y1 + 4) {
-      if (y1 > runs[run_count - 1].y1) {
-        dirty_rows += y1 - std::max(y0, runs[run_count - 1].y1);
-        runs[run_count - 1].y1 = y1;
-      }
-      continue;
-    }
-    if (run_count == 16)
+  DirtyCopy copies[kMaxCopies];
+  uint32_t copy_count = 0;
+  uint64_t total_dirty_blocks = 0;
+  uint64_t total_all_blocks = 0;
+
+  auto collect_level = [&](uint32_t level, bool check_pages) -> bool {
+    const uint32_t w = std::max(1u, t.width >> level);
+    const uint32_t h = std::max(1u, t.height >> level);
+    const uint32_t blocks_w = (w + bs - 1) / bs;
+    const uint32_t blocks_h = (h + bs - 1) / bs;
+    const TextureLevelLayout layout = GetTextureLevelLayout(fetch, level);
+    if (!layout.page)
+      return true;
+    if (level == 0 && (layout.in_tail || layout.pitch_texels < w))
       return false;
-    runs[run_count++] = {y0, y1};
-    dirty_rows += y1 - y0;
+    const uint32_t pitch_blocks = layout.pitch_texels / block_width;
+    if (!pitch_blocks)
+      return false;
+    const uint32_t pitch_bytes = pitch_blocks * t.info.guest_block_bytes;
+    const uint64_t base_pa = (uint64_t(layout.page) << 12) + layout.offset;
+    const uint32_t row_bytes = blocks_w * t.info.host_block_bytes;
+    const uint32_t row_pitch = (row_bytes + 255u) / 256u * 256u;
+    total_all_blocks += blocks_h;
+
+    if (!check_pages || layout.in_tail || blocks_h < 32) {
+      const uint64_t span = std::max<uint64_t>(
+          layout.slice_bytes, uint64_t(layout.tail_y_blocks + blocks_h) * pitch_bytes);
+      const uint64_t page0 = base_pa & ~4095ull;
+      const uint64_t page1 = (base_pa + span + 4095ull) & ~4095ull;
+      if (page1 > page0 &&
+          GuestRangeCardsClean(GuestPhysicalPtr<const u8>(u32(page0)), u32(page1 - page0), t.read_interval))
+        return true;
+      if (level == 0)
+        return false;
+      if (copy_count == kMaxCopies)
+        return false;
+      copies[copy_count++] = {level, 0, blocks_h, blocks_w, row_pitch, layout, base_pa};
+      total_dirty_blocks += blocks_h;
+      return true;
+    }
+
+    const uint32_t first_copy = copy_count;
+    uint32_t level_dirty_blocks = 0;
+    const uint32_t first_page = u32(base_pa >> 12);
+    const uint32_t last_page = u32((base_pa + uint64_t(blocks_h) * pitch_bytes - 1) >> 12);
+    for (uint32_t page = first_page; page <= last_page; ++page) {
+      if (GuestRangeCardsClean(GuestPhysicalPtr<const u8>(page << 12), 4096, t.read_interval))
+        continue;
+      const uint64_t p0 = uint64_t(page) << 12;
+      const uint64_t p1 = p0 + 4096;
+      const uint32_t y0 = p0 > base_pa ? u32((p0 - base_pa) / pitch_bytes) : 0;
+      const uint32_t y1 = u32(std::min<uint64_t>(blocks_h, (p1 - base_pa + pitch_bytes - 1) / pitch_bytes));
+      if (y1 <= y0)
+        continue;
+      if (copy_count > first_copy && y0 <= copies[copy_count - 1].b1 + 8) {
+        if (y1 > copies[copy_count - 1].b1) {
+          level_dirty_blocks += y1 - std::max(y0, copies[copy_count - 1].b1);
+          copies[copy_count - 1].b1 = y1;
+        }
+        continue;
+      }
+      if (copy_count == kMaxCopies)
+        return false;
+      copies[copy_count++] = {level, y0, y1, blocks_w, row_pitch, layout, base_pa};
+      level_dirty_blocks += y1 - y0;
+    }
+    if (level == 0 && uint64_t(level_dirty_blocks) * 4 > uint64_t(blocks_h) * 3)
+      return false;
+    if (level > 0 && copy_count > first_copy &&
+        (uint64_t(level_dirty_blocks) * 4 > uint64_t(blocks_h) * 3 || (copy_count - first_copy) > 6)) {
+      copy_count = first_copy + 1;
+      copies[first_copy] = {level, 0, blocks_h, blocks_w, row_pitch, layout, base_pa};
+      total_dirty_blocks += blocks_h;
+    } else {
+      total_dirty_blocks += level_dirty_blocks;
+    }
+    return true;
+  };
+
+  if (!collect_level(0, true))
+    return false;
+  if (t.mip_levels > 1) {
+    KnowGuestExtent(fetch, t);
+    const bool mips_clean =
+        t.sample_pages[1] && t.sample_sizes[1] &&
+        GuestRangeCardsClean(GuestPhysicalPtr<const u8>(t.sample_pages[1] << 12), t.sample_sizes[1], t.read_interval);
+    if (!mips_clean) {
+      for (uint32_t level = 1; level < t.mip_levels; ++level) {
+        if (!collect_level(level, true))
+          return false;
+      }
+    }
   }
-  if (!run_count || uint64_t(dirty_rows) * 4 > uint64_t(rows) * 3)
-    return false;  // nothing found on the level's pages (the whole upload decides), or most of it written
+  if (!copy_count) {
+    t.read_interval = CardsInterval();
+    return true;
+  }
+
   auto &s = State();
   plume::RenderCommandList *cmd = s.command_list;
-  const uint32_t row_bytes = t.width * t.info.host_block_bytes;
-  const uint32_t row_pitch = (row_bytes + 255u) / 256u * 256u;
-  UploadAllocation staging[16];
-  for (uint32_t i = 0; i < run_count; ++i) {
-    staging[i] = s.uploads[s.frame].Allocate(uint64_t(row_pitch) * (runs[i].y1 - runs[i].y0), 512);
+  UploadAllocation staging[kMaxCopies];
+  for (uint32_t i = 0; i < copy_count; ++i) {
+    const uint32_t n = copies[i].b1 - copies[i].b0;
+    staging[i] = s.uploads[s.frame].Allocate(uint64_t(copies[i].row_pitch) * n, 512);
     if (!staging[i])
       return false;  // nothing recorded yet
   }
-  // This interval, not the next kick's (which is when the rows are read, and what a whole upload records): the rows
-  // left out were only seen clean now. A page written after this and found by another check before the kick (its
-  // cards taken in this interval) counts as written at this texture's next check; the price is that the rows
-  // uploaded now are uploaded once more then.
-  t.read_interval = CardsInterval();
+  t.read_interval = CardsInterval() + 1;
   t.resolve_signature = 0;
   static const uint32_t kProfileLabel = gpu_profile::Label("texture uploads");
   gpu_profile::Mark(s, kProfileLabel);
   cmd->barriers(plume::RenderBarrierStage::COPY,
                 plume::RenderTextureBarrier(t.texture.get(), plume::RenderTextureLayout::COPY_DEST));
   t.layout = plume::RenderTextureLayout::COPY_DEST;
-  const uint32_t row_texels = row_pitch / t.info.host_block_bytes;
-  for (uint32_t i = 0; i < run_count; ++i) {
-    const uint32_t n = runs[i].y1 - runs[i].y0;
+  for (uint32_t i = 0; i < copy_count; ++i) {
+    const DirtyCopy &c = copies[i];
+    const uint32_t n = c.b1 - c.b0;
     LevelSource src;
-    src.pitch_blocks = layout.pitch_texels;
-    src.height_blocks = layout.height;
-    src.x_blocks = layout.tail_x_blocks;
-    src.y_blocks = layout.tail_y_blocks + runs[i].y0;
-    src.z_offset = layout.tail_z;
-    src.base = GuestPhysicalPtr<const uint8_t>(u32(base));
-    g_pending_fills.push_back({t.info, fetch, src, t.width, n, 1, static_cast<uint8_t *>(staging[i].cpu), row_pitch,
-                               row_pitch * n});
-    cmd->copyTextureRegion(plume::RenderTextureCopyLocation::Subresource(t.texture.get(), 0, 0),
-                           plume::RenderTextureCopyLocation::PlacedFootprint(staging[i].ref.ref, t.info.host, t.width, n,
-                                                                             1, row_texels, staging[i].ref.offset),
-                           0, runs[i].y0, 0, nullptr);
+    src.pitch_blocks = c.layout.pitch_texels / block_width;
+    src.height_blocks = c.layout.height / block_height;
+    src.x_blocks = c.layout.tail_x_blocks;
+    src.y_blocks = c.layout.tail_y_blocks + c.b0;
+    src.z_offset = c.layout.tail_z;
+    src.base = GuestPhysicalPtr<const uint8_t>(u32(c.base_pa));
+    g_pending_fills.push_back(
+        {t.info, fetch, src, c.blocks_w, n, 1, static_cast<uint8_t *>(staging[i].cpu), c.row_pitch, c.row_pitch * n});
+    const uint32_t dst_y = c.b0 * bs;
+    const uint32_t level_alloc_w = std::max(1u, t.alloc_width >> c.level);
+    const uint32_t level_alloc_h = std::max(1u, t.alloc_height >> c.level);
+    const uint32_t copy_w = std::min(c.blocks_w * bs, level_alloc_w);
+    const uint32_t copy_h = std::min(n * bs, level_alloc_h - dst_y);
+    const uint32_t row_texels = c.row_pitch / t.info.host_block_bytes * bs;
+    cmd->copyTextureRegion(plume::RenderTextureCopyLocation::Subresource(t.texture.get(), c.level, 0),
+                           plume::RenderTextureCopyLocation::PlacedFootprint(staging[i].ref.ref, t.info.host, copy_w,
+                                                                             copy_h, 1, row_texels, staging[i].ref.offset),
+                           0, dst_y, 0, nullptr);
   }
   ++g_row_uploads[0];
-  g_row_uploads[1] += dirty_rows;
-  g_row_uploads[2] += rows;
-  if ((g_row_uploads[0] & 0x3FFF) == 1)
-    RGPU_INFO("[renut] banjo_renut_dynamic_texture_rows: {} row uploads so far, {} of {} rows sent", g_row_uploads[0],
-              g_row_uploads[1], g_row_uploads[2]);
+  g_row_uploads[1] += total_dirty_blocks;
+  g_row_uploads[2] += total_all_blocks;
+  if ((g_row_uploads[0] & 0xFFFu) == 1)
+    RGPU_INFO("[renut] banjo_renut_dynamic_texture_rows: {} row uploads so far, {} of {} block-rows sent",
+              g_row_uploads[0], g_row_uploads[1], g_row_uploads[2]);
+  return true;
+}
+
+// Re-uploads only the dirty 32-block-high macro-tile bands of a tiled 2D texture
+// whose guest pages were modified according to store cards.
+bool UploadDirtyTiledLocked(HostTexture &t, const TextureFetch &fetch) {
+  if (!banjo::renut_gpu::StoreCardsOn() || banjo::renut_gpu::StoreCardsVerifyOn() || !t.uploaded ||
+      t.read_interval == UINT64_MAX || !t.texture)
+    return false;
+  if (!fetch.Tiled() || fetch.Dimension() != TextureDimension::Tex2D || t.stacked || t.depth != 1 ||
+      t.info.decoded_blocks || t.info.host == plume::RenderFormat::UNKNOWN ||
+      t.alloc_width != t.width || t.alloc_height != t.height)
+    return false;
+  KnowGuestExtent(fetch, t);
+  if (t.mip_levels > 1 && t.sample_pages[1] && t.sample_sizes[1] &&
+      !GuestRangeCardsClean(GuestPhysicalPtr<const u8>(t.sample_pages[1] << 12), t.sample_sizes[1], t.read_interval))
+    return false;
+  u32 block_width = 0, block_height = 0;
+  FormatBlockSize(fetch.Format(), block_width, block_height);
+  if (block_width != t.info.block_size || block_height != t.info.block_size)
+    return false;
+  const TextureLevelLayout layout = GetTextureLevelLayout(fetch, 0);
+  if (!layout.page || layout.in_tail)
+    return false;
+  const uint32_t bs = t.info.block_size;
+  const uint32_t blocks_w = (t.width + bs - 1) / bs;
+  const uint32_t blocks_h = (t.height + bs - 1) / bs;
+  if (blocks_h < 64)
+    return false;
+  const uint32_t pitch_blocks = layout.pitch_texels / block_width;
+  const uint32_t tiles_per_row = (pitch_blocks + 31u) >> 5;
+  const uint64_t band_bytes = uint64_t(tiles_per_row) * 1024ull * t.info.guest_block_bytes;
+  const uint64_t base_pa = (uint64_t(layout.page) << 12) + layout.offset;
+  const uint32_t num_bands = (blocks_h + 31u) >> 5;
+
+  struct BandRun {
+    uint32_t b0, b1;
+  };
+  BandRun runs[16];
+  uint32_t run_count = 0;
+  uint32_t dirty_blocks = 0;
+  for (uint32_t band = 0; band < num_bands; ++band) {
+    const uint64_t p0 = base_pa + uint64_t(band) * band_bytes;
+    const uint64_t p1 = p0 + band_bytes;
+    const uint64_t page0 = p0 & ~4095ull;
+    const uint64_t page1 = (p1 + 4095ull) & ~4095ull;
+    if (GuestRangeCardsClean(GuestPhysicalPtr<const u8>(u32(page0)), u32(page1 - page0), t.read_interval))
+      continue;
+    const uint32_t b0 = band * 32;
+    const uint32_t b1 = std::min(blocks_h, (band + 1) * 32);
+    if (run_count && b0 <= runs[run_count - 1].b1) {
+      dirty_blocks += b1 - runs[run_count - 1].b1;
+      runs[run_count - 1].b1 = b1;
+      continue;
+    }
+    if (run_count == 16)
+      return false;
+    runs[run_count++] = {b0, b1};
+    dirty_blocks += b1 - b0;
+  }
+  if (!run_count) {
+    t.read_interval = CardsInterval();
+    return true;
+  }
+  if (uint64_t(dirty_blocks) * 4 > uint64_t(blocks_h) * 3)
+    return false;
+
+  auto &s = State();
+  plume::RenderCommandList *cmd = s.command_list;
+  const uint32_t row_bytes = blocks_w * t.info.host_block_bytes;
+  const uint32_t row_pitch = (row_bytes + 255u) / 256u * 256u;
+  UploadAllocation staging[16];
+  for (uint32_t i = 0; i < run_count; ++i) {
+    const uint32_t run_blocks_h = runs[i].b1 - runs[i].b0;
+    staging[i] = s.uploads[s.frame].Allocate(uint64_t(row_pitch) * run_blocks_h, 512);
+    if (!staging[i])
+      return false;
+  }
+  static const uint32_t kProfileLabel = gpu_profile::Label("texture uploads");
+  gpu_profile::Mark(s, kProfileLabel);
+  cmd->barriers(plume::RenderBarrierStage::COPY,
+                plume::RenderTextureBarrier(t.texture.get(), plume::RenderTextureLayout::COPY_DEST));
+  t.layout = plume::RenderTextureLayout::COPY_DEST;
+  const bool vulkan = UsesVulkanBindings();
+  const uint32_t row_texels = row_pitch / t.info.host_block_bytes * bs;
+  for (uint32_t i = 0; i < run_count; ++i) {
+    const uint32_t run_blocks_h = runs[i].b1 - runs[i].b0;
+    const uint32_t slice_pitch = row_pitch * run_blocks_h;
+    LevelSource band_src;
+    band_src.pitch_blocks = pitch_blocks;
+    band_src.height_blocks = layout.height / block_height;
+    band_src.x_blocks = layout.tail_x_blocks;
+    band_src.y_blocks = layout.tail_y_blocks + runs[i].b0;
+    band_src.z_offset = layout.tail_z;
+    band_src.base = GuestPhysicalPtr<const uint8_t>(u32(base_pa));
+    ReadLevelParallel(t.info, fetch, band_src, blocks_w, run_blocks_h, 1,
+                      static_cast<uint8_t *>(staging[i].cpu), row_pitch, slice_pitch);
+    const uint32_t dst_y = runs[i].b0 * bs;
+    const uint32_t copy_w = std::min(blocks_w * bs, t.alloc_width);
+    const uint32_t copy_h = std::min(run_blocks_h * bs, t.alloc_height - dst_y);
+    const plume::RenderBox box(0, 0, int32_t(copy_w), int32_t(copy_h), 0, 1);
+    cmd->copyTextureRegion(
+        plume::RenderTextureCopyLocation::Subresource(t.texture.get(), 0, 0),
+        plume::RenderTextureCopyLocation::PlacedFootprint(
+            staging[i].ref.ref, t.info.host, vulkan ? copy_w : blocks_w * bs,
+            vulkan ? copy_h : run_blocks_h * bs, 1, row_texels, staging[i].ref.offset),
+        0, dst_y, 0, vulkan ? nullptr : &box);
+  }
+  t.read_interval = CardsInterval();
+  t.resolve_signature = 0;
   return true;
 }
 
@@ -3068,6 +3262,25 @@ TextureBinding BindTextureLocked(u32 texture_va, const TextureFetch &device_fetc
     t.checked_frame = g_frame;
     if (!fetch.Tiled()) {
       RefreshLinearLocked(t, fetch);
+    } else if (banjo::renut_gpu::StoreCardsOn() && !banjo::renut_gpu::StoreCardsVerifyOn() && t.uploaded) {
+      KnowGuestExtent(fetch, t);
+      if (ExtentClean(t, t.hash_interval)) {
+        t.hash_interval = CardsInterval();
+        uint64_t bytes = 0;
+        for (u32 i = 0; i < 2; ++i) {
+          if (const uint32_t size = t.sample_pages[i] ? t.sample_sizes[i] : 0) {
+            const uint32_t n = std::min<uint32_t>(size, kSampleEndBytes);
+            bytes += 2 * n + (size > 2 * n + kSampleProbeBytes ? kSampleProbes * kSampleProbeBytes : 0);
+          }
+        }
+        banjo::renut_gpu::CountTextureCards(bytes, 0);
+      } else {
+        if (!UploadDirtyTiledLocked(t, fetch))
+          t.uploaded = Upload(t, fetch, false);
+        t.hash_interval = CardsInterval();
+        t.last_hash = t.content_hash = SampleHash(fetch, t);
+        banjo::renut_gpu::CountTextureCards(0, 1);
+      }
     } else {
       const uint64_t hash = CheckedHash(fetch, t, true);  // banjo-nx (2026-10-19, render-thread proposal 1)
       // port 168 (banjo_renut_texture_park): a parked texture of this address with this content goes back in place of
@@ -3078,6 +3291,8 @@ TextureBinding BindTextureLocked(u32 texture_va, const TextureFetch &device_fetc
       if (!t.uploaded || hash != t.content_hash) {
         t.content_hash = hash;
         t.uploaded = Upload(t, fetch, false);
+        if (t.uploaded && banjo::renut_gpu::StoreCardsOn())
+          t.hash_interval = CardsInterval();
       } else if (t.zero_levels && g_frame - t.zero_check_frame >= 8) {
         // dishonored-nx (2026-10-31, dishonored_renut_zero_level_recheck; port 104): a level was all zeros at the upload:
         // the whole data hashed, at most 24 textures a frame, uploaded again once it changed.
@@ -3270,12 +3485,35 @@ bool RefreshBindingLocked(u32 texture_va, const TextureFetch &device_fetch, cons
   if (!fetch.Tiled()) {
     g_refresh_kind = 1;
     RefreshLinearLocked(*t, fetch);
+  } else if (banjo::renut_gpu::StoreCardsOn() && !banjo::renut_gpu::StoreCardsVerifyOn() && t->uploaded) {
+    KnowGuestExtent(fetch, *t);
+    if (ExtentClean(*t, t->hash_interval)) {
+      g_refresh_kind = 2;
+      t->hash_interval = CardsInterval();
+      uint64_t bytes = 0;
+      for (u32 i = 0; i < 2; ++i) {
+        if (const uint32_t size = t->sample_pages[i] ? t->sample_sizes[i] : 0) {
+          const uint32_t n = std::min<uint32_t>(size, kSampleEndBytes);
+          bytes += 2 * n + (size > 2 * n + kSampleProbeBytes ? kSampleProbes * kSampleProbeBytes : 0);
+        }
+      }
+      banjo::renut_gpu::CountTextureCards(bytes, 0);
+    } else {
+      g_refresh_kind = 4;
+      if (!UploadDirtyTiledLocked(*t, fetch))
+        t->uploaded = Upload(*t, fetch, false);
+      t->hash_interval = CardsInterval();
+      t->last_hash = t->content_hash = SampleHash(fetch, *t);
+      banjo::renut_gpu::CountTextureCards(0, 1);
+    }
   } else {
     g_refresh_kind = 3;  // (CheckedHash makes it 2 when the cards prove the bytes)
     const uint64_t hash = CheckedHash(fetch, *t, true);
     if (!t->uploaded || hash != t->content_hash) {
       t->content_hash = hash;
       t->uploaded = Upload(*t, fetch, false);
+      if (t->uploaded && banjo::renut_gpu::StoreCardsOn())
+        t->hash_interval = CardsInterval();
       g_refresh_kind = 4;
     }
   }
