@@ -38,8 +38,6 @@ REXCVAR_DEFINE_BOOL(tew_glare, true, "EvilWithin/Graphics",
                     "Render bloom/glare post-process (false = skip glare to save GPU). Real-time");
 REXCVAR_DEFINE_BOOL(tew_lpp_blur, true, "EvilWithin/Graphics",
                     "Light Pre-Pass blur filter pass (false = skip blur pass to save GPU). Real-time");
-REXCVAR_DEFINE_BOOL(tew_letterbox, false, "EvilWithin/Graphics",
-                    "2.35:1 cinematic black bars (false = full 16:9 image). Real-time");
 REXCVAR_DEFINE_INT32(tew_vt_ppf, 4, "EvilWithin/Graphics",
                      "MegaTexture virtual texture pages transcoded per frame (16 = high, 8 = balanced, 4 = default low CPU). Real-time")
     .range(1, 32);
@@ -62,7 +60,6 @@ constexpr uint32_t kCvarVfxSkip = 0x839DE418u;            // tng_vfx_skip (def 0
 constexpr uint32_t kCvarVfxSkipDecals = 0x839DEAA8u;      // tng_vfx_skipDecals (def 0)
 constexpr uint32_t kCvarSkipGlare = 0x839FC648u;          // r_skipGlare (def 0)
 constexpr uint32_t kCvarLppBlurRepeat = 0x839E9B38u;      // r_lpp_BlurRepeat (def 1)
-constexpr uint32_t kCvarLetterBoxMode = 0x839DD388u;      // r_letterBoxMode (def 1)
 constexpr uint32_t kCvarVtMaxPPF = 0x83A4A580u;           // vt_maxPPF (def 16)
 
 // idCVar layout offsets: +32 integerValue, +36 floatValue, +52 flags (bit 17 = 0x20000 CVAR_MODIFIED).
@@ -225,7 +222,6 @@ void ApplyLiveSettings(uint8_t* guest_base) {
   const bool decals = REXCVAR_GET(tew_decals);
   const bool glare = REXCVAR_GET(tew_glare);
   const bool lpp_blur = REXCVAR_GET(tew_lpp_blur);
-  const bool letterbox = REXCVAR_GET(tew_letterbox);
   const int32_t vt_ppf = std::clamp(REXCVAR_GET(tew_vt_ppf), 1, 32);
 
   // Enforce every frame in case TEW resets a CVar, but never overwrite r_sb_imageSize after boot.
@@ -243,7 +239,6 @@ void ApplyLiveSettings(uint8_t* guest_base) {
   WriteIdCVarInt(guest_base, kCvarVfxSkipDecals, decals ? 0 : 1);
   WriteIdCVarInt(guest_base, kCvarSkipGlare, glare ? 0 : 1);
   WriteIdCVarInt(guest_base, kCvarLppBlurRepeat, lpp_blur ? 1 : 0);
-  WriteIdCVarInt(guest_base, kCvarLetterBoxMode, letterbox ? 1 : 0);
   WriteIdCVarInt(guest_base, kCvarVtMaxPPF, vt_ppf);
 
   struct DesiredState {
@@ -259,20 +254,19 @@ void ApplyLiveSettings(uint8_t* guest_base) {
     bool decals = false;
     bool glare = false;
     bool lpp_blur = false;
-    bool letterbox = false;
     int32_t vt_ppf = 0;
     bool operator==(const DesiredState&) const = default;
   };
   static DesiredState s_last_desired{};
   const DesiredState desired{env_on, char_on, char_size, lantern, grain, lod, foliage,
-                             instances, vfx, decals, glare, lpp_blur, letterbox, vt_ppf};
+                             instances, vfx, decals, glare, lpp_blur, vt_ppf};
   if (first_attach || !(desired == s_last_desired)) {
     if (!first_attach) {
       REXLOG_INFO(
           "[tew] live settings updated: world_shadows={} char_shadows={} lantern={} grain={} lod={} "
-          "foliage={} props={} vfx={} decals={} glare={} lpp_blur={} letterbox={} vt_ppf={}",
+          "foliage={} props={} vfx={} decals={} glare={} lpp_blur={} vt_ppf={}",
           env_on ? boot_sb_size : 0, char_on ? char_size : 0, lantern, grain, lod,
-          foliage, instances, vfx, decals, glare, lpp_blur, letterbox, vt_ppf);
+          foliage, instances, vfx, decals, glare, lpp_blur, vt_ppf);
     }
     s_last_desired = desired;
   }
@@ -363,10 +357,6 @@ void RegisterGameMenuRows() {
         "Lighting Blur (GPU)", "tew_lpp_blur",
         "Light pre-pass blur filter (r_lpp_BlurRepeat). Real-time.",
         on_off(), 0));
-    tew_rows.push_back(MakeRow(
-        "Letterbox Bars", "tew_letterbox",
-        "2.35:1 cinematic black bars (Off = full 16:9 viewport, r_letterBoxMode). Real-time.",
-        on_off(), 1));
     tew_rows.push_back(MakeRow(
         "MegaTex Speed (CPU)", "tew_vt_ppf",
         "Virtual texture pages decoded per frame (vt_maxPPF). Lower reduces CPU spikes.",
