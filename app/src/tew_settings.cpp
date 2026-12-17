@@ -279,7 +279,7 @@ void RegisterGameMenuRows() {
       if (x.key == "banjo_renut_render_height_handheld" || x.key == "banjo_renut_render_height_docked") {
         x.choices = {MakeChoice("540p (960x540)", "540"), MakeChoice("600p (1072x603)", "603"),
                      MakeChoice("720p (1280x720)", "720")};
-        x.default_choice = 2;
+        x.default_choice = 1;
         x.apply_on_close = true;
       } else if (x.key == "banjo_renut_upscale_filter") {
         x.default_choice = 3;  // FSR Lite

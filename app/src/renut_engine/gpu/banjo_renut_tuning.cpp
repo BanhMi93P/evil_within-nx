@@ -444,7 +444,7 @@ REXCVAR_DEFINE_STRING(banjo_renut_smaa_also_after_ps, "", "Banjo/Enhancements",
                       "composite SMAA runs after (the menus' own), without counting the frame as gameplay as "
                       "banjo_renut_smaa_after_ps does (no internal resolution or HUD upscale). SSASR: D6F2FBF7B8B8BD8C");
 // banjo-nx (2026-10-21, internal resolution, the user's request; sa2-nx and Peggle 2 switch resolution by mode too).
-REXCVAR_DEFINE_INT32(banjo_renut_render_height_handheld, 720, "Banjo/Enhancements",
+REXCVAR_DEFINE_INT32(banjo_renut_render_height_handheld, 603, "Banjo/Enhancements",
                      "NOT exact, the user's request (2026-10-21): on deko3d, the height of the 3D image in handheld mode: "
                      "720 = the game's 1280x720; 648 = 1152x648 (0.81 of the pixels to shade); any height from 360 to "
                      "1080, rounded to a multiple of 9 (whole pixels at every 16:9 size the game uses; package 36z2). "
@@ -455,7 +455,7 @@ REXCVAR_DEFINE_INT32(banjo_renut_render_height_handheld, 720, "Banjo/Enhancement
                      "resolution whole. Shadow maps and the post-processing buffers keep the console's sizes. From the "
                      "next frame")
     .range(360, 1080);  // port 196 (S4ep1-nx's): from 480; a game drawing 1920x1080 is half at 360 (960x540)
-REXCVAR_DEFINE_INT32(banjo_renut_render_height_docked, 720, "Banjo/Enhancements",
+REXCVAR_DEFINE_INT32(banjo_renut_render_height_docked, 603, "Banjo/Enhancements",
                      "NOT exact, the user's request (2026-10-21): banjo_renut_render_height_handheld for docked mode "
                      "(864 = 1536x864, 1.2x the game's; 900 = 1600x900; with banjo_renut_display_height_docked = 1080 "
                      "the HUD at 1920x1080). From the next frame on deko3d (blur-nx 2026-11-18), else read at start")

@@ -105,9 +105,9 @@ Use the tables below to verify that your release files and Xbox 360 inputs match
 
 | File | Size | SHA-256 | MD5 |
 | --- | --- | --- | --- |
-| `evil_within-nx-v1.0.0.zip` | `152,158,026 B` (`145.11 MiB`) | `197d075e6b6ae3c363b47e70d00a915a7a5cd639e7befdf46fe0fbcd8ab25773` | `62e472b0ddb221cb422e68c1f0a84eb4` |
-| `evil_within-nx.nro` (`PGO+LTO Release`) | `122,408,675 B` (`116.74 MiB`) | `7f479a17cf62d9eacfa11692f50afbed20a0e1c9b3dee4604f27ddb55a7eb84f` | `7dfb934aafe567e8205201331fe48672` |
-| `evil_within-nx.toml` (release defaults, logs OFF) | `2,704 B` | `e4207817d3c10e2d7e02acb41fc2ba7aff2b9ddf08d977c2371ee2eadd1e0521` | `0c82d62f6d26d1a7676e1b81f1a59b4f` |
+| `evil_within-nx-v1.0.0.zip` | `152,157,995 B` (`145.11 MiB`) | `2ef1dd21c1b83f8daf978a7ba8d5f30965c6133678cfec9c3e0fc394eeee1e58` | `a87820c7e48f00d2813cb3f15796efb9` |
+| `evil_within-nx.nro` (`PGO+LTO Release`) | `122,408,675 B` (`116.74 MiB`) | `3c557cd42e2e44c83fe529fb0a329c914b0e207a17265845f712507b9ab956b9` | `edd19468803f721df860a020355390fb` |
+| `evil_within-nx.toml` (release defaults, logs OFF) | `2,704 B` | `158d4ab488f2efd539a5d3ac1e8efff64151b24341074af5673db06c700dc730` | `940cfc1f8f6e0153f47d3e046838e11c` |
 | `deko3d_shaders.bin` (`42,439` Maxwell DKSH variants) | `272,679,020 B` (`260.05 MiB`) | `02afd971db653b84b2f439edf82a2d415601fd4e5f7f1679ca349ab8777608f1` | `57542d0cc5eb0f7876b07116453fb9ec` |
 
 </div>
@@ -158,7 +158,7 @@ Controls ship with `input_xbox_layout = false`, swapping **`A` ↔ `B`** and **`
 Hold **`+` + `−`** at any time to open the live overlay menu (saved automatically to `evil_within-nx.toml`).
 
 - **Real-Time Internal Resolution & Upscaling:**
-  - `540p (960x540)`, `600p (1072x603)`, or `720p (1280x720)` — switches cleanly in real time on close (`banjo_renut_render_height_handheld` / `_docked`).
+  - `540p (960x540)`, **`600p (1072x603)` *(Release Default)***, or `720p (1280x720)` — switches cleanly in real time on close (`banjo_renut_render_height_handheld` / `_docked`).
   - **Upscaling Filter (`banjo_renut_upscale_filter`):** `Nearest`, `Bilinear`, `FSR Full`, or **`FSR Lite`** *(Release Default)*.
 - **Live The Evil Within Engine Graphics Controls (`EvilWithin/Graphics`):**
   - **`Char / NPC Shadows`** (`tew_char_shadows`): `Off`, `256`, **`384 (Default)`**, `512`, `768` — real-time dynamic character shadow resolution.
