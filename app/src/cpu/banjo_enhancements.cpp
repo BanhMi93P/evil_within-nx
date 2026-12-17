@@ -243,7 +243,7 @@ REXCVAR_DEFINE_BOOL(switch_profile_addresses, false, "Banjo/Enhancements",
                     "'addresses' section, by guest view and host region, a diagnostic")
     .lifecycle(rex::cvar::Lifecycle::kInitOnly);
 // blur-nx (2026-11-17, the Renut audit's #29): read by name by the SDK's profiler thread (switch_perf.cpp).
-REXCVAR_DEFINE_BOOL(switch_perf_count_calls, true, "Banjo/Enhancements",
+REXCVAR_DEFINE_BOOL(switch_perf_count_calls, false, "Banjo/Enhancements",
                     "Switch: the wrapped libnx calls (kicks, GPU mappings, cache cleans, yields and sleeps) counted for "
                     "the 10 s report's libnx line, a clock read and two atomics each. false skips that (a shipping "
                     "config that reads no reports)")

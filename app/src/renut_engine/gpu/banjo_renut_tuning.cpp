@@ -472,7 +472,7 @@ REXCVAR_DEFINE_BOOL(banjo_renut_host_mips, true, "Banjo/Enhancements",
                     "the guest's 1x texture would (Renut's, made for 1440p and 4K). Off (2026-10-21, NOT exact above "
                     "1x): level 0 only, as at 1x and in handheld mode; the console log of 36z had it at 4 ms a docked "
                     "frame (\"resolve host mip levels\")");
-REXCVAR_DEFINE_INT32(banjo_renut_upscale_filter, 2, "Banjo/Enhancements",
+REXCVAR_DEFINE_INT32(banjo_renut_upscale_filter, 5, "Banjo/Enhancements",
                      "The scaling of the 3D image from banjo_renut_render_height_* to the display's resolution "
                      "(2026-10-21): 0 = bilinear (one sample a pixel: the cheapest; the user's choice, every config), "
                      "1 = bicubic Catmull-Rom (five bilinear samples a pixel, sharper), 2 = AMD FidelityFX Super "

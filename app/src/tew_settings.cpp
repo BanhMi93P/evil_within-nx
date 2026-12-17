@@ -15,9 +15,9 @@
 #include "game_menu.h"
 
 // Real-time TEW graphics CVars persisted to evil_within-nx.toml and synced to guest RAM.
-REXCVAR_DEFINE_STRING(tew_char_shadows, "256", "EvilWithin/Graphics",
+REXCVAR_DEFINE_STRING(tew_char_shadows, "384", "EvilWithin/Graphics",
                       "Character/NPC/Enemy shadow map size (Off, 256, 384, 512, 768). Real-time");
-REXCVAR_DEFINE_STRING(tew_env_shadows, "1344", "EvilWithin/Graphics",
+REXCVAR_DEFINE_STRING(tew_env_shadows, "576", "EvilWithin/Graphics",
                       "World/Environment shadow atlas size (Off, 576, 768, 960, 1152, 1344). Off is live; size requires restart");
 REXCVAR_DEFINE_BOOL(tew_lantern_shadow, false, "EvilWithin/Graphics",
                     "Lantern shadow casting (true = on, false = skip lantern shadows). Real-time");
@@ -26,7 +26,7 @@ REXCVAR_DEFINE_STRING(tew_film_grain, "100", "EvilWithin/Graphics",
 REXCVAR_DEFINE_INT32(tew_lod_down, 0, "EvilWithin/Graphics",
                      "Model LOD reduction level (0 = default, 1..3 = lower detail for higher CPU/GPU FPS). Real-time")
     .range(0, 3);
-REXCVAR_DEFINE_BOOL(tew_foliage, false, "EvilWithin/Graphics",
+REXCVAR_DEFINE_BOOL(tew_foliage, true, "EvilWithin/Graphics",
                     "Render foliage meshes (false = skip foliage to save CPU/GPU). Real-time");
 REXCVAR_DEFINE_BOOL(tew_instances, true, "EvilWithin/Graphics",
                     "Render secondary instanced props (false = skip instances to save CPU/GPU). Real-time");
@@ -207,10 +207,10 @@ void ApplyLiveSettings(uint8_t* guest_base) {
   if (first_attach)
     REXLOG_INFO("[tew] live settings attached (r_sb_imageSize={})", boot_sb_size);
 
-  int32_t unused_env_size = 1344;
+  int32_t unused_env_size = 576;
   const bool env_on = ParseEnvShadowSize(REXCVAR_GET(tew_env_shadows), unused_env_size);
-  int32_t char_size = 256;
-  const bool char_on = ParseShadowSize(REXCVAR_GET(tew_char_shadows), 256, char_size);
+  int32_t char_size = 384;
+  const bool char_on = ParseShadowSize(REXCVAR_GET(tew_char_shadows), 384, char_size);
   char_size = std::min(char_size, boot_sb_size);
 
   const bool lantern = REXCVAR_GET(tew_lantern_shadow);
@@ -282,7 +282,7 @@ void RegisterGameMenuRows() {
         x.default_choice = 2;
         x.apply_on_close = true;
       } else if (x.key == "banjo_renut_upscale_filter") {
-        x.default_choice = 2;  // FSR Full
+        x.default_choice = 3;  // FSR Lite
       } else if (x.key == "input_menu_combo") {
         x.default_choice = 0;  // (+)+(-) is choice 0 in game_menu.cpp
       }
@@ -308,16 +308,16 @@ void RegisterGameMenuRows() {
     tew_rows.push_back(MakeRow(
         "Char / NPC Shadows", "tew_char_shadows",
         "Character, NPC & enemy dynamic shadow size (pm_modelsCastShadow + dynamic shadow size). Real-time.",
-        {MakeQuotedChoice("Off", "Off"), MakeQuotedChoice("256 (Default)", "256"), MakeQuotedChoice("384", "384"),
+        {MakeQuotedChoice("Off", "Off"), MakeQuotedChoice("256", "256"), MakeQuotedChoice("384 (Default)", "384"),
          MakeQuotedChoice("512", "512"), MakeQuotedChoice("768", "768")},
-        1));
+        2));
     tew_rows.push_back(MakeRow(
         "World Shadows", "tew_env_shadows",
         "Environment shadow atlas resolution (r_shadows + r_sb_imageSize). Off is real-time; size change requires restart.",
-        {MakeQuotedChoice("Off", "Off"), MakeQuotedChoice("576 (576x384)", "576"),
+        {MakeQuotedChoice("Off", "Off"), MakeQuotedChoice("576 (Default)", "576"),
          MakeQuotedChoice("768 (768x512)", "768"), MakeQuotedChoice("960 (960x640)", "960"),
-         MakeQuotedChoice("1152 (1152x768)", "1152"), MakeQuotedChoice("1344 (Default)", "1344")},
-        5, /*restart=*/true));
+         MakeQuotedChoice("1152 (1152x768)", "1152"), MakeQuotedChoice("1344 (1344x896)", "1344")},
+        1, /*restart=*/true));
     tew_rows.push_back(MakeRow(
         "Lantern Shadow", "tew_lantern_shadow",
         "Cast shadows from player lantern light (r_skipLanternShadow). Real-time.",
@@ -336,7 +336,7 @@ void RegisterGameMenuRows() {
     tew_rows.push_back(MakeRow(
         "Foliage (CPU/GPU)", "tew_foliage",
         "Render trees, grass and bushes (r_skipFoliage). Real-time.",
-        on_off(), 1));
+        on_off(), 0));
     tew_rows.push_back(MakeRow(
         "World Props (CPU/GPU)", "tew_instances",
         "Render secondary instanced static objects (r_skipInstance). Real-time.",

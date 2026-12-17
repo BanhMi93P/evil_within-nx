@@ -35,19 +35,19 @@ REXCVAR_DEFINE_INT32(banjo_slow_frame_profile_ms, 0, "Nuts&Bolts/Profiler",
     "their own (0 = off).")
     .range(0, 1000)
     .lifecycle(rex::cvar::Lifecycle::kInitOnly);
-REXCVAR_DEFINE_INT32(banjo_stall_watch_seconds, 1, "Nuts&Bolts/Profiler",
+REXCVAR_DEFINE_INT32(banjo_stall_watch_seconds, 0, "Nuts&Bolts/Profiler",
     "[Switch] Stall watchdog: after this many seconds without a game frame, write what every thread is doing to "
     "logs/rex/banjo_profiler.log, and count frames over 100 ms (0 = off).")
     .range(0, 60)
     .lifecycle(rex::cvar::Lifecycle::kInitOnly);
 // blur-nx (2026-11-14, the boot black screen; profiler/switch_stall_watch.h).
 // Port 592 (Theft4-NX U45, ffaa3ac): rex/system/wait_registry.h g_objects_on.
-REXCVAR_DEFINE_BOOL(banjo_stall_watch_critsec_owner, true, "Nuts&Bolts/Profiler",
+REXCVAR_DEFINE_BOOL(banjo_stall_watch_critsec_owner, false, "Nuts&Bolts/Profiler",
     "[Switch] With banjo_stall_watch_waits: a dump shows, for a wait on an event inside a guest critical section "
     "(RtlEnterCriticalSection's slow path), the section's lock count, recursion and owner by thread name (each blocking "
     "wait also notes its object's address and the thread's KTHREAD).")
     .lifecycle(rex::cvar::Lifecycle::kInitOnly);
-REXCVAR_DEFINE_BOOL(banjo_stall_watch_waits, true, "Nuts&Bolts/Profiler",
+REXCVAR_DEFINE_BOOL(banjo_stall_watch_waits, false, "Nuts&Bolts/Profiler",
     "[Switch] With the stall watchdog: each dump lists the guest threads blocked in a wait, on what and for how long, "
     "and whether that object was set after the wait began (each blocking wait and each set or release is noted).")
     .lifecycle(rex::cvar::Lifecycle::kInitOnly);
