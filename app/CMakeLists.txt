@@ -593,6 +593,7 @@ endif()
 # PC and lives only on their SD (<the port's folder>/lsfg/Cache, the web installer's): never in this tree.
 if(BANJO_RENUT_RENDERER AND PLUME_DEKO3D)
     set(_lsfg_dir "${CMAKE_CURRENT_SOURCE_DIR}/thirdparty/lsfg-deko3d")
+    set(_sc_lsfg_dir "${CMAKE_CURRENT_SOURCE_DIR}/thirdparty/spirv-cross")
     add_library(lsfg_deko3d STATIC
         "${_lsfg_dir}/src/binding.cpp" "${_lsfg_dir}/src/cache_format.cpp" "${_lsfg_dir}/src/cache_load.cpp"
         "${_lsfg_dir}/src/cache_store.cpp" "${_lsfg_dir}/src/dksh.cpp" "${_lsfg_dir}/src/error.cpp"
@@ -601,12 +602,31 @@ if(BANJO_RENUT_RENDERER AND PLUME_DEKO3D)
         "${_lsfg_dir}/src/spirv_module.cpp")
     target_include_directories(lsfg_deko3d PUBLIC "${_lsfg_dir}/include")
     target_compile_features(lsfg_deko3d PUBLIC cxx_std_20)
-    target_link_libraries(banjo_renut_gpu PRIVATE lsfg_deko3d)
-    target_sources(banjo_renut_gpu PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src/renut_engine/gpu/backend/lsfg_present.cpp")
+    add_library(spirv_cross_lsfg STATIC
+        "${_sc_lsfg_dir}/spirv_cross.cpp" "${_sc_lsfg_dir}/spirv_parser.cpp"
+        "${_sc_lsfg_dir}/spirv_cross_parsed_ir.cpp" "${_sc_lsfg_dir}/spirv_cfg.cpp"
+        "${_sc_lsfg_dir}/spirv_glsl.cpp")
+    target_include_directories(spirv_cross_lsfg PUBLIC "${_sc_lsfg_dir}")
+    target_compile_features(spirv_cross_lsfg PUBLIC cxx_std_20)
+    target_compile_options(spirv_cross_lsfg PRIVATE -O2 -fexceptions)
+    target_link_libraries(banjo_renut_gpu PRIVATE lsfg_deko3d spirv_cross_lsfg)
+    target_sources(banjo_renut_gpu PRIVATE
+        "${CMAKE_CURRENT_SOURCE_DIR}/src/renut_engine/gpu/backend/lsfg_present.cpp"
+        "${CMAKE_CURRENT_SOURCE_DIR}/src/renut_engine/gpu/backend/lsfg_dxbc.cpp"
+        "${CMAKE_CURRENT_SOURCE_DIR}/src/renut_engine/gpu/backend/lsfg_translate.cpp"
+        "${CMAKE_CURRENT_SOURCE_DIR}/src/renut_engine/gpu/backend/lsfg_prepare_renut.cpp")
+    set_property(SOURCE
+        "${CMAKE_CURRENT_SOURCE_DIR}/src/renut_engine/gpu/backend/lsfg_translate.cpp"
+        "${CMAKE_CURRENT_SOURCE_DIR}/src/renut_engine/gpu/backend/lsfg_present.cpp"
+        TARGET_DIRECTORY banjo_renut_gpu APPEND PROPERTY COMPILE_OPTIONS -fexceptions)
     target_compile_definitions(banjo_renut_gpu PRIVATE RENUT_LSFG=1)
-    # Link only: the game executable compiles nothing of it, so its compile commands (and the recompiled code's hour
-    # of objects) stay as they were.
-    target_link_libraries(renut PRIVATE "$<LINK_ONLY:lsfg_deko3d>")
+    # Scope RENUT_LSFG=1 strictly to the 3 UI sources so renut_recomp and hot shards stay untouched.
+    set_property(SOURCE
+        src/game_menu.cpp
+        src/main.cpp
+        src/renut_engine/FPS.cpp
+        TARGET_DIRECTORY renut APPEND PROPERTY COMPILE_DEFINITIONS RENUT_LSFG=1)
+    target_link_libraries(renut PRIVATE "$<LINK_ONLY:lsfg_deko3d>" "$<LINK_ONLY:spirv_cross_lsfg>")
 endif()
 
 # dmc_devil-nx (DMC-12; its docs/dmc_devil-notes.md: "app/CMakeLists.txt omitted renut_NTJobCode from -ffp-contract=off

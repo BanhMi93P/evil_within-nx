@@ -34,6 +34,12 @@ namespace renut::gpu {
 std::string OverlayDiag();  // port 436 (Theft4-NX's U21): overlay/overlay_drawer.cpp, the presents that drew the menus
 }  // namespace renut::gpu
 #endif
+#if defined(RENUT_LSFG)
+namespace renut::gpu::lsfg_present {
+void KickPrepareIfNeeded();
+std::string StatusText();
+}  // namespace renut::gpu::lsfg_present
+#endif
 
 #include <rex/system/flags.h>              // rex::system::EffectiveLanguage
 #include <rex/system/util/xdbf_utils.h>    // the game's own languages (its XDBF)  // blur-nx (2026-11-18): Dear ImGui's misc/fonts, embedded by CMake (app/CMakeLists.txt)
@@ -848,6 +854,9 @@ void GameMenuDialog::Open() {
   rex::ui::SetGameInputBlocked(true);
   state_ = State::kOpening;
   g_renut_game_menu_open.store(true, std::memory_order_relaxed);
+#if defined(RENUT_LSFG)
+  renut::gpu::lsfg_present::KickPrepareIfNeeded();
+#endif
   scroll_to_row_ = true;
   draws_since_open_ = 0;  // port 436
   REXLOG_INFO("game menu: open");
@@ -959,6 +968,10 @@ void GameMenuDialog::Apply(Setting& s) {
   }
   if (!rex::cvar::SetFlagByName(s.key, c.raw))
     REXLOG_WARN("game menu: {} = {} not taken", s.key, c.raw);
+#if defined(RENUT_LSFG)
+  if (s.key == "renut_lsfg_mode" || s.key == "renut_lsfg_performance")
+    renut::gpu::lsfg_present::KickPrepareIfNeeded();
+#endif
 #if REX_PLATFORM_SWITCH
   if (s.key.rfind("input_p", 0) == 0)
     rex::input::nx::RebuildButtonMaps();
@@ -1443,6 +1456,14 @@ float GameMenuDialog::FooterHeight(float width) const {
   };
   taller(settings_);
   taller(controls_[0]);
+#if defined(RENUT_LSFG)
+  for (const Setting& s : settings_) {
+    if (s.key == "renut_lsfg_mode") {
+      help_h += line;
+      break;
+    }
+  }
+#endif
   const bool one_line = TextSize(kNote).x + TextSize(kKeysList).x + font * 1.5f <= width;
   return font * 0.55f + help_h + line * (one_line ? 1.0f : 2.0f);
 }
@@ -1460,8 +1481,20 @@ void GameMenuDialog::DrawFooter(float height) {
   dl->AddLine(ImVec2(p.x - 4.0f, p.y + font * 0.2f), ImVec2(p.x + width + 4.0f, p.y + font * 0.2f), U32(kAccentDim), 2.0f);
   bool warning = false;
   const std::string* help = HelpOf(tab_, row_, settings_, controls_, &warning);
+  float help_y = p.y + font * 0.45f;
+#if defined(RENUT_LSFG)
+  if (tab_ == kSettings && row_[0] >= 0 && row_[0] < int(settings_.size()) &&
+      settings_[size_t(row_[0])].key.rfind("renut_lsfg_", 0) == 0) {
+    const std::string status = renut::gpu::lsfg_present::StatusText();
+    if (!status.empty()) {
+      dl->AddText(g_text_font, g_text_size, ImVec2(p.x + font * 0.3f, help_y),
+                  U32(kAccent), status.c_str(), nullptr, width - font * 0.6f);
+      help_y += TextSize(status.c_str(), width - font * 0.6f).y + g_text_size * 0.25f;
+    }
+  }
+#endif
   if (help && !help->empty())
-    dl->AddText(g_text_font, g_text_size, ImVec2(p.x + font * 0.3f, p.y + font * 0.45f),
+    dl->AddText(g_text_font, g_text_size, ImVec2(p.x + font * 0.3f, help_y),
                 U32(warning ? kWarn : kTextDim), help->c_str(), nullptr, width - font * 0.6f);
   // The * note and the buttons, at the bottom.
   const char* keys = tab_ == kAchievements ? kKeysScroll : kKeysList;

@@ -26,6 +26,10 @@ __pycache__/
 *.rgba
 *.mp4
 *.zip
+# User-supplied LSFG DLL / local shader caches / frame dumps (never commit; do not ignore lsfg_present.*)
+/lsfg/
+Lossless.dll
+lsfgdump/
 dist/switch/banjo-nx/*.bin
 dist/switch/banjo-nx/cache/
 dist/switch/banjo-nx/newlogs*/

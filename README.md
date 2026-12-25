@@ -175,6 +175,11 @@ Hold **`+` + `−`** at any time to open the live overlay menu (saved automatica
   - **`MegaTex Speed (CPU)`** (`tew_vt_ppf`): `16 (High)`, `8 (Balanced)`, **`4 (Default)`** — limits virtual texture transcode pages per frame to reduce CPU spikes.
   - *Note on **Letterbox Bars**:* Use The Evil Within's built-in **Options -> Letterbox** toggle directly inside the game menu.
 - **Language & Achievements:** Available directly in the `+` + `−` overlay alongside FPS Counter / VSync (`renut_vsync = false` default).
+- **LSFG Frame Generation (Optional, On-Switch Compilation):**
+  - Place your own legally obtained **`Lossless.dll`** (supports both `<= 3.2.2` SPIR-V and `3.3.0+` DXBC) at **`sdmc:/config/lsfg/Lossless.dll`** (shared across Switch ports) or **`sdmc:/switch/evil_within-nx/lsfg/Lossless.dll`**. `Lossless.dll` and compiled `.dksh` caches are **never** included in this repository or releases.
+  - Open **`+` + `−` -> `Settings`** and enable **`Frame generation (LSFG)`** (`30 x2`, `25 x2`, or `20 x2`) and **`LSFG quality`** (`Performance` or `Quality`). On first enable, the Switch automatically compiles the shader cache in the background (~15–25s, fastest while keeping the menu open) through `plume_deko3d`'s existing 8 MB `uam` thread and saves it to `Cache/Deko3D/{Performance,Quality}`.
+  - Runs with the **`lsfg_order.h` wave scheduler** (`84 -> 41` compute barriers per frame), **4-slice `PresentWorker`** command memory, low-latency frame pacing (`renut_lsfg_low_latency = true`), **`540p` handheld processing height** (`renut_lsfg_height_handheld = 540`, ~4 ms GPU cost at `Performance` + `1/4` flow), and shows live **`Shown FPS` + `LSFG (X real)`** in the FPS overlay.
+  - Requires `ssasr_present_uncompressed = true` (default) and `frame_cap` at `40+` or `Off` (default).
 
 ---
 

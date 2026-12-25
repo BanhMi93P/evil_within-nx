@@ -83,3 +83,11 @@ ssasr_gpu_flt_max_neg = false
 ssasr_gpu_stack_layers_spec = false
 ssasr_gpu_texel_step_rcp = false
 sasrt_renut_kick_stream_copies = false
+
+# LSFG Frame Generation (optional; requires your own Lossless.dll in sdmc:/config/lsfg/Lossless.dll or lsfg/Lossless.dll)
+ssasr_present_uncompressed = true
+renut_lsfg_compute_jobs = 512
+renut_lsfg_mode = 0
+renut_lsfg_performance = true
+renut_lsfg_flow = 4
+renut_lsfg_height_handheld = 540

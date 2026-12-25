@@ -914,6 +914,7 @@ namespace plume {
             bool urgent = false;
             bool background = false;  // asked by a thread that does not draw (Deko3DSetBackgroundThread): queued last
             bool keyed = false;  // port 564: request.key is the variant's cache key (a blocking compile's, compileRecheck)
+            bool rawCompute = false;  // LSFG on-Switch compute shader compile (Deko3DCompileCompute)
             Deko3DVariantRequest request;  // the text is made from it on the uam thread, one at a time
             std::string ownSource;
             std::vector<uint8_t> ownDksh;
@@ -1060,6 +1061,8 @@ namespace plume {
         bool compile(DkStage stage, const std::string &source, std::vector<uint8_t> &dksh, std::string &log);
         // Port 564: with its cache key (compileRecheck: the uam thread looks in the cache first and stores the result).
         bool compile(DkStage stage, uint64_t key, const std::string &source, std::vector<uint8_t> &dksh, std::string &log);
+        // LSFG: raw compute GLSL queued on the existing 8 MB uam thread (after draw-blocking, before async background).
+        bool compileRawCompute(const std::string &source, std::vector<uint8_t> &dksh, std::string &log, bool throttle);
         void finishAsync(CompileJob *job);
         // banjo-nx (2026-10-21): Deko3DRefreshPipeline's work; true while a stage still waits.
         bool refreshPipeline(Deko3DGraphicsPipeline *p, bool &changed);
@@ -1743,5 +1746,9 @@ namespace plume {
     // sasrt-nx (2026-11-11, port 82; its GPU list's row 2; UNTESTED): the pipelines whose depth mark
     // preciseStencilWrite dropped (the old rule marked them), since the start.
     extern std::atomic<uint64_t> g_deko3dPreciseStencilSaved;
+    // LSFG on-Switch shader compiler: submits raw compute GLSL onto Deko3DDevice's single 8 MB uam thread.
+    // Never spawns a second uam thread (Mesa/uam is not reentrant). throttle=false skips rest debt while the menu is open.
+    bool Deko3DCompileCompute(const std::string &glsl, std::vector<uint8_t> &dksh, std::string &log, bool throttle = true);
+
     inline const Deko3DOptions &Deko3DGetOptions() { return g_deko3dOptions; }
 };

@@ -11,6 +11,13 @@ REXCVAR_DECLARE(bool, deadpool_fps_overlay_skip_empty);  // renut_engine/FPS.cpp
 #include <vector>
 #include <string>
 
+#if defined(RENUT_LSFG)
+namespace renut::gpu::lsfg_present {
+float ShownFps();
+float RealFps();
+}  // namespace renut::gpu::lsfg_present
+#endif
+
 inline double cpuMS;
 inline double gpuMS;
 inline int flock;
@@ -73,8 +80,15 @@ public:
         // generated rate): an empty dark box in the corner otherwise.
         float hostFps = static_cast<float>(rex::cvar::Query<double>("present_host_fps"));
         float generatedFps = static_cast<float>(rex::cvar::Query<double>("present_fsr3_generated_fps"));
+#if defined(RENUT_LSFG)
+        float lsfgShown = renut::gpu::lsfg_present::ShownFps();
+        float lsfgReal = renut::gpu::lsfg_present::RealFps();
+#else
+        float lsfgShown = 0.0f;
+        float lsfgReal = 0.0f;
+#endif
         if (REXCVAR_GET(deadpool_fps_overlay_skip_empty) && fpsManager->counters.empty() && hostFps <= 0.5f &&
-            generatedFps <= 0.5f)
+            generatedFps <= 0.5f && lsfgShown <= 0.5f)
             return;
 
         const ImGuiWindowFlags flags = ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoNav | ImGuiWindowFlags_NoDecoration;
@@ -83,19 +97,30 @@ public:
         ImGui::SetNextWindowBgAlpha(0.55f);
         ImGui::Begin("##FPSOverlay", nullptr, flags);
 
-        for (auto& counter : fpsManager->counters) {
-            float fps = counter->averageFps;
-            ImVec4 color;
-            if (fps < 30.0f) color = ImVec4(1.0f, 0.15f, 0.15f, 1.0f);
-            else if (fps < 60.0f) color = ImVec4(1.0f, 0.9f, 0.0f, 1.0f);
-            else if (fps <= 70.0f) color = ImVec4(0.2f, 1.0f, 0.2f, 1.0f);
-            else color = ImVec4(0.2f, 0.6f, 1.0f, 1.0f);
+        auto colorForFps = [](float fps) {
+            if (fps < 30.0f) return ImVec4(1.0f, 0.15f, 0.15f, 1.0f);
+            if (fps < 60.0f) return ImVec4(1.0f, 0.9f, 0.0f, 1.0f);
+            if (fps <= 70.0f) return ImVec4(0.2f, 1.0f, 0.2f, 1.0f);
+            return ImVec4(0.2f, 0.6f, 1.0f, 1.0f);
+        };
 
-            // Port 196 (S4ep1-nx's): "Shown" counts new images on the display; cpu and gpu only where a game hook
-            // sets them.
-            ImGui::TextColored(color, "%.0f FPS", fps);
-            if (cpuMS > 0.0) ImGui::TextColored(color,"cpu: %.1fms", cpuMS);
-            if (gpuMS > 0.0) ImGui::TextColored(color,"gpu: %.1fms", gpuMS);
+        if (lsfgShown > 0.5f) {
+            ImVec4 color = colorForFps(lsfgShown);
+            ImGui::TextColored(color, "%.0f FPS", lsfgShown);
+            ImGui::TextColored(ImVec4(0.45f, 0.9f, 1.0f, 1.0f), "LSFG (%.0f real)", lsfgReal);
+            if (cpuMS > 0.0) ImGui::TextColored(color, "cpu: %.1fms", cpuMS);
+            if (gpuMS > 0.0) ImGui::TextColored(color, "gpu: %.1fms", gpuMS);
+        } else {
+            for (auto& counter : fpsManager->counters) {
+                float fps = counter->averageFps;
+                ImVec4 color = colorForFps(fps);
+
+                // Port 196 (S4ep1-nx's): "Shown" counts new images on the display; cpu and gpu only where a game hook
+                // sets them.
+                ImGui::TextColored(color, "%.0f FPS", fps);
+                if (cpuMS > 0.0) ImGui::TextColored(color,"cpu: %.1fms", cpuMS);
+                if (gpuMS > 0.0) ImGui::TextColored(color,"gpu: %.1fms", gpuMS);
+            }
         }
 
         if (hostFps > 0.5f) {

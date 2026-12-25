@@ -1769,6 +1769,8 @@ namespace plume {
         }
         if (queue)
             dkQueueWaitIdle(queue);
+        if (g_imageDevice == this)
+            g_imageDevice = nullptr;
         {
             std::lock_guard<std::mutex> lock(compileMutex);
             compileStop = true;
@@ -2994,7 +2996,7 @@ namespace plume {
                 // searches from there); every compile a draw waits for is named (up to 512), the others the first 64.
                 static uint32_t named = 0, namedBlocking = 0;
                 const bool drawBlocked = !job->async && job->drawWaits;
-                if (drawBlocked ? namedBlocking < 512 : named < 64) {
+                if (!job->rawCompute && (drawBlocked ? namedBlocking < 512 : named < 64)) {
                     (drawBlocked ? namedBlocking : named)++;
                     // The variant's own defines: the lines plume inserted after the first one (2026-10-20: only those;
                     // the shader's defaults further down are not logged). And which shader: the text without them,
@@ -3052,7 +3054,7 @@ namespace plume {
             // next compile no drawing thread waits for starts after it (see the loop's top).
             {
                 const int share = g_deko3dOptions.backgroundCompileShare;
-                if (share > 0 && share < 100) {
+                if (share > 0 && share < 100 && !(job->rawCompute && job->urgent)) {
                     const uint64_t now = armTicksToNs(armGetSystemTick());
                     const uint64_t rest = (now - t0) * uint64_t(100 - share) / uint64_t(share);
                     std::lock_guard<std::mutex> lock(compileMutex);
@@ -3085,6 +3087,20 @@ namespace plume {
                 job->done = true;
             }
             compileDone.notify_all();
+        }
+        {
+            std::lock_guard<std::mutex> lock(compileMutex);
+            for (CompileJob *pending : compileQueue) {
+                if (pending->async) {
+                    delete pending;
+                } else {
+                    pending->ok = false;
+                    if (pending->log)
+                        *pending->log = "compiler shutting down";
+                    pending->done = true;
+                }
+            }
+            compileQueue.clear();
         }
         uam::shutdown();
         std::lock_guard<std::mutex> lock(compileMutex);
@@ -3192,6 +3208,42 @@ namespace plume {
             g_deko3dStats.compileBackgroundWaits++;
         }
         return job.ok;
+    }
+
+    bool Deko3DDevice::compileRawCompute(const std::string &source, std::vector<uint8_t> &dksh, std::string &log,
+                                         bool throttle) {
+        CompileJob job;
+        job.stage = DkStage_Compute;
+        job.keyed = false;
+        job.source = &source;
+        job.dksh = &dksh;
+        job.log = &log;
+        job.async = false;
+        job.drawWaits = false;
+        job.urgent = !throttle;
+        job.rawCompute = true;
+        {
+            std::lock_guard<std::mutex> lock(compileMutex);
+            if (compileStop) {
+                log = "compiler stopped";
+                return false;
+            }
+            auto at = std::find_if(compileQueue.begin(), compileQueue.end(), [](const CompileJob *j) { return j->async; });
+            compileQueue.insert(at, &job);
+        }
+        compileWake.notify_one();
+        std::unique_lock<std::mutex> lock(compileMutex);
+        compileDone.wait(lock, [&] { return job.done; });
+        return job.ok;
+    }
+
+    bool Deko3DCompileCompute(const std::string &glsl, std::vector<uint8_t> &dksh, std::string &log, bool throttle) {
+        Deko3DDevice *d = g_imageDevice;
+        if (!d) {
+            log = "deko3d device not ready";
+            return false;
+        }
+        return d->compileRawCompute(glsl, dksh, log, throttle);
     }
 
     // banjo-nx (2026-10-21, asyncVariants): a background compile done (uam thread): into the cache file and the device's

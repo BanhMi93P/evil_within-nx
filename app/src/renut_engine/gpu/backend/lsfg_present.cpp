@@ -10,6 +10,7 @@
 // a swap image of its own and presented before the real one. Everything here is a queue operation of the thread that
 // owns the queue at the present (the command stage after its submit, or the render thread): no other thread uses it.
 #include "renut_engine/gpu/backend/lsfg_present.h"
+#include "renut_engine/gpu/backend/lsfg_order.h"
 #include "renut_engine/gpu/banjo_renut_tuning.h"
 
 #include <plume_deko3d.h>
@@ -23,6 +24,7 @@
 #include <lsfg/common/dksh.hpp>
 #include <lsfg/common/error.hpp>
 #include <lsfg/common/image_graph.hpp>
+#include <lsfg/common/prepare.hpp>
 #include <rex/cvar.h>
 #include <rex/filesystem.h>  // the base: GetExecutableFolder
 #include <rex/logging.h>
@@ -94,6 +96,9 @@ REXCVAR_DEFINE_BOOL(renut_lsfg_low_latency, true, "Renut",
 REXCVAR_DEFINE_INT32(renut_lsfg_max_height, 720, "Renut",
                      "The generator works at the output size up to this many lines (docked 1080p: 1280x720, blitted)")
     .range(360, 1080);
+REXCVAR_DEFINE_INT32(renut_lsfg_height_handheld, 540, "Renut",
+                     "LSFG processing height in handheld mode (360-720; 540 matches 540p/600p for ~4 ms GPU cost)")
+    .range(360, 720);
 
 #if defined(RENUT_LSFG_WITHOUT_MENU)
 // Port 761 (NFSMW-Renut, c7a35ed7): for a port that builds neither game_menu.cpp nor the frame cap's file: no menu to pause
@@ -144,8 +149,65 @@ std::vector<std::string> CacheDirectories(bool performance) {
     shared.pop_back();
   if (!shared.empty())
     dirs.push_back(shared + "/Cache/Deko3D" + mode);  // port 733: the Switch's (deko3d) shaders, beside Drako3D's
-  dirs.push_back(PortFolder() + "/lsfg/Cache" + mode);
+  const std::string port = PortFolder();
+  dirs.push_back(port + "/lsfg/Cache/Deko3D" + mode);
+  dirs.push_back(port + "/lsfg/Cache" + mode);  // legacy web-installer layout
   return dirs;
+}
+
+bool FileExists(const std::string &path) {
+  struct stat st;
+  return stat(path.c_str(), &st) == 0 && S_ISREG(st.st_mode);
+}
+
+bool ReadFileBytes(const std::string &path, std::vector<uint8_t> &out) {
+  out.clear();
+  FILE *f = std::fopen(path.c_str(), "rb");
+  if (!f)
+    return false;
+  std::fseek(f, 0, SEEK_END);
+  const long sz = std::ftell(f);
+  std::fseek(f, 0, SEEK_SET);
+  if (sz <= 0) {
+    std::fclose(f);
+    return false;
+  }
+  out.resize(size_t(sz));
+  const size_t got = std::fread(out.data(), 1, out.size(), f);
+  std::fclose(f);
+  return got == out.size();
+}
+
+bool CacheExists(bool performance) {
+  for (const std::string &dir : CacheDirectories(performance))
+    if (FileExists(dir + "/manifest.bin"))
+      return true;
+  return false;
+}
+
+bool FindDllAndWriteDir(bool performance, std::string &dll_path, std::string &write_dir) {
+  const char *mode = performance ? "/Performance" : "/Quality";
+  const std::string port = PortFolder();
+  const std::string local_dll = port + "/lsfg/Lossless.dll";
+  if (FileExists(local_dll)) {
+    dll_path = local_dll;
+    write_dir = port + "/lsfg/Cache/Deko3D" + mode;
+    return true;
+  }
+  std::string shared = REXCVAR_GET(renut_lsfg_folder);
+  while (!shared.empty() && (shared.back() == '/' || shared.back() == '\\'))
+    shared.pop_back();
+  if (!shared.empty()) {
+    const std::string shared_dll = shared + "/Lossless.dll";
+    if (FileExists(shared_dll)) {
+      dll_path = shared_dll;
+      write_dir = shared + "/Cache/Deko3D" + mode;
+      return true;
+    }
+  }
+  dll_path.clear();
+  write_dir = port + "/lsfg/Cache/Deko3D" + mode;
+  return false;
 }
 
 [[noreturn]] void Fail(const std::string &why) { throw std::runtime_error(why); }
@@ -220,7 +282,8 @@ struct OwnImage {
 
 class FrameGen {
  public:
-  FrameGen(DkDevice dev, uint32_t width, uint32_t height, uint32_t flow, bool performance, uint32_t generated_frames)
+  FrameGen(DkDevice dev, uint32_t width, uint32_t height, uint32_t flow, bool performance, uint32_t generated_frames,
+           uint32_t queue_max_scratch)
       : device_(dev), w_(width), h_(height) {
     config_.performance = performance;
     config_.generated_frames = std::clamp(generated_frames, 1u, graph::max_generated_frames);
@@ -297,8 +360,10 @@ class FrameGen {
       }
     }
 
-    if (max_scratch_ > (64u << 10))
-      Fail("its shaders need " + std::to_string(max_scratch_) + " bytes of scratch a warp, the queue has 65536");
+    const uint32_t max_scratch_limit = queue_max_scratch ? queue_max_scratch : (64u << 10);
+    if (max_scratch_ > max_scratch_limit)
+      Fail("its shaders need " + std::to_string(max_scratch_) + " bytes of scratch a warp, the queue has " +
+           std::to_string(max_scratch_limit));
     const backend::Request request{
         .config = config_,
         .precision = ::lsfg::cache::Precision::high,
@@ -402,10 +467,25 @@ class FrameGen {
     }
     hazards_.assign(cache_.graph.images.size(), 0);
     hazard_images_.reserve(cache_.graph.images.size());
-    REXLOG_INFO("[lsfg] ready {}x{} {} flow 1/{} x{}: {} passes, {} dispatches, cycle {}, warmup {}, {:.1f} MiB own, scratch {}",
+    uint32_t waits_plain = 0, waits_waves = 0;
+    waves_.assign(schedule_.cycle, {});
+    for (uint32_t p = 0; p < schedule_.cycle; ++p) {
+      std::vector<lsfg_order::Step> plain;
+      if (!lsfg_order::Waves(cache_.graph, p, waves_[p]) ||
+          !lsfg_order::SameResult(cache_.graph, p, waves_[p]) ||
+          !lsfg_order::GraphOrder(cache_.graph, p, plain) ||
+          lsfg_order::Waits(waves_[p]) > lsfg_order::Waits(plain)) {
+        waves_.clear();
+        break;
+      }
+      waits_plain = std::max(waits_plain, lsfg_order::Waits(plain));
+      waits_waves = std::max(waits_waves, lsfg_order::Waits(waves_[p]));
+    }
+    REXLOG_INFO("[lsfg] ready {}x{} {} flow 1/{} x{}: {} passes, {} dispatches, cycle {}, warmup {}, {:.1f} MiB own, scratch {}, waits {}->{}",
                 width, height, performance ? "performance" : "quality", config_.flow_denominator,
                 config_.generated_frames + 1, cache_.passes.size(), cache_.graph.dispatches.size(), schedule_.cycle,
-                schedule_.warmup_frames, double(arena.used()) / 1048576.0, max_scratch_);
+                schedule_.warmup_frames, double(arena.used()) / 1048576.0, max_scratch_,
+                waits_plain, waves_.empty() ? waits_plain : waits_waves);
   }
 
   const DkImage &Input() const { return history_[phase_ % graph::history_image_count]->image; }
@@ -428,8 +508,22 @@ class FrameGen {
     for (const uint32_t image : hazard_images_)
       hazards_[image] = 0;
     hazard_images_.clear();
-    for (uint32_t d = 0; d < cache_.graph.dispatches.size(); ++d)
-      Record(cmd, d);
+    if (!waves_.empty() && phase_ < waves_.size() &&
+        waves_[phase_].size() == cache_.graph.dispatches.size()) {
+      for (const lsfg_order::Step &step : waves_[phase_]) {
+        if (step.wait)
+          dkCmdBufBarrier(cmd, DkBarrier_Primitives,
+                          step.invalidate ? uint32_t(DkInvalidateFlags_Image) : 0u);
+        backend::DispatchBinding binding;
+        if (const auto code = backend::bind(cache_, plan_, layout_, step.dispatch, phase_, binding);
+            !::lsfg::succeeded(code))
+          Fail("dispatch " + std::to_string(step.dispatch) + " cannot be bound (" + Name(code) + ")");
+        EmitBinding(cmd, binding);
+      }
+    } else {
+      for (uint32_t d = 0; d < cache_.graph.dispatches.size(); ++d)
+        Record(cmd, d);
+    }
     dkCmdBufBarrier(cmd, DkBarrier_Full, DkInvalidateFlags_Image | DkInvalidateFlags_Descriptors);
     phase_ = (phase_ + 1) % schedule_.cycle;
     ++frames_since_reset_;
@@ -452,6 +546,7 @@ class FrameGen {
   std::vector<std::unique_ptr<OwnImage>> generated_;
   std::vector<uint8_t> hazards_;
   std::vector<uint32_t> hazard_images_;
+  std::vector<std::vector<lsfg_order::Step>> waves_;
   uint32_t image_descriptors_ = 0, phase_ = 0, frames_since_reset_ = 0;
   uint32_t max_scratch_ = 0;  // the passes' largest scratch a warp (the queue has 64 KB)
 
@@ -466,26 +561,7 @@ class FrameGen {
       hazard_images_.push_back(image);
     hazards_[image] |= hazard;
   }
-  void Record(DkCmdBuf cmd, uint32_t dispatch) {
-    backend::DispatchBinding binding;
-    if (const auto code = backend::bind(cache_, plan_, layout_, dispatch, phase_, binding); !::lsfg::succeeded(code))
-      Fail("dispatch " + std::to_string(dispatch) + " cannot be bound (" + Name(code) + ")");
-    bool wait = false;
-    uint32_t invalidate = 0;
-    for (uint32_t i = 0; i < binding.texture_count; ++i)
-      if (hazards_[binding.textures[i].image] & kHazardWritten) {
-        wait = true;
-        invalidate |= DkInvalidateFlags_Image;
-      }
-    for (uint32_t i = 0; i < binding.storage_count; ++i)
-      if (hazards_[binding.storages[i].image] != 0)
-        wait = true;
-    if (wait)
-      Barrier(cmd, invalidate);
-    for (uint32_t i = 0; i < binding.texture_count; ++i)
-      Mark(binding.textures[i].image, kHazardRead);
-    for (uint32_t i = 0; i < binding.storage_count; ++i)
-      Mark(binding.storages[i].image, kHazardWritten);
+  void EmitBinding(DkCmdBuf cmd, const backend::DispatchBinding &binding) {
     const DkShader *shader = &shaders_[binding.pass];
     dkCmdBufBindShaders(cmd, DkStageFlag_Compute, &shader, 1);
     std::array<DkResHandle, backend::max_texture_slots> textures{};
@@ -511,6 +587,28 @@ class FrameGen {
                                 uniforms_->gpu() + binding.uniform_buffer * backend::uniform_buffer_stride,
                                 backend::uniform_buffer_stride);
     dkCmdBufDispatchCompute(cmd, binding.groups_x, binding.groups_y, 1);
+  }
+  void Record(DkCmdBuf cmd, uint32_t dispatch) {
+    backend::DispatchBinding binding;
+    if (const auto code = backend::bind(cache_, plan_, layout_, dispatch, phase_, binding); !::lsfg::succeeded(code))
+      Fail("dispatch " + std::to_string(dispatch) + " cannot be bound (" + Name(code) + ")");
+    bool wait = false;
+    uint32_t invalidate = 0;
+    for (uint32_t i = 0; i < binding.texture_count; ++i)
+      if (hazards_[binding.textures[i].image] & kHazardWritten) {
+        wait = true;
+        invalidate |= DkInvalidateFlags_Image;
+      }
+    for (uint32_t i = 0; i < binding.storage_count; ++i)
+      if (hazards_[binding.storages[i].image] != 0)
+        wait = true;
+    if (wait)
+      Barrier(cmd, invalidate);
+    for (uint32_t i = 0; i < binding.texture_count; ++i)
+      Mark(binding.textures[i].image, kHazardRead);
+    for (uint32_t i = 0; i < binding.storage_count; ++i)
+      Mark(binding.storages[i].image, kHazardWritten);
+    EmitBinding(cmd, binding);
   }
 };
 
@@ -544,6 +642,7 @@ struct State {
   uint32_t slice = 0;
   std::unique_ptr<FrameGen> gen;
   uint32_t failed_key = 0;  // the configuration that failed (not tried again until it changes)
+  uint64_t last_prep_gen = 0;  // cleared failed_key when background compile completes
   uint64_t last_ns = 0;
   double real_ema_ns = 0;
   uint64_t real = 0, shown = 0, report_ns = 0;
@@ -570,7 +669,110 @@ struct State {
 };
 State g_state;
 
+enum class PrepStatus : int {
+  kNoDll = 0,
+  kReadyDll = 1,
+  kCompiling = 2,
+  kReady = 3,
+  kError = 4,
+};
+
+struct PrepState {
+  std::mutex mutex;
+  std::condition_variable cv;
+  bool thread_started = false;
+  bool pending = false;
+  bool want_perf = true;
+  std::atomic<int> status{int(PrepStatus::kNoDll)};
+  std::atomic<int> done{0};
+  std::atomic<int> total{25};
+  std::atomic<uint64_t> generation{0};
+  std::string error;
+};
+PrepState g_prep;
+
+std::atomic<float> g_shown_fps{0.0f};
+std::atomic<float> g_real_fps{0.0f};
+
 uint64_t NowNs() { return armTicksToNs(armGetSystemTick()); }
+
+void PrepareWorker() {
+  for (;;) {
+    bool perf = true;
+    {
+      std::unique_lock lock(g_prep.mutex);
+      g_prep.cv.wait(lock, [&] { return g_prep.pending; });
+      g_prep.pending = false;
+      perf = g_prep.want_perf;
+    }
+    if (CacheExists(perf)) {
+      g_prep.status.store(int(PrepStatus::kReady), std::memory_order_release);
+      g_prep.generation.fetch_add(1, std::memory_order_release);
+      continue;
+    }
+    std::string dll_path, write_dir;
+    if (!FindDllAndWriteDir(perf, dll_path, write_dir)) {
+      g_prep.status.store(int(PrepStatus::kNoDll), std::memory_order_release);
+      continue;
+    }
+    g_prep.status.store(int(PrepStatus::kCompiling), std::memory_order_release);
+    g_prep.done.store(0, std::memory_order_relaxed);
+    g_prep.total.store(25, std::memory_order_relaxed);
+    const uint64_t t0 = NowNs();
+    REXLOG_INFO("[lsfg] on-Switch compile start: {} -> {}", dll_path, write_dir);
+
+    std::vector<uint8_t> dll_bytes;
+    if (!ReadFileBytes(dll_path, dll_bytes)) {
+      std::lock_guard lock(g_prep.mutex);
+      g_prep.error = "failed to read Lossless.dll";
+      g_prep.status.store(int(PrepStatus::kError), std::memory_order_release);
+      REXLOG_WARN("[lsfg] failed to read {}", dll_path);
+      continue;
+    }
+
+    const int flow_cvar = REXCVAR_GET(renut_lsfg_flow);
+    ::lsfg::prepare::Options opts{};
+    opts.precision = ::lsfg::shaders::Precision::high;
+    opts.graph.performance = perf;
+    opts.graph.hdr = false;
+    opts.graph.generated_frames = 1;
+    opts.graph.flow_numerator = 1;
+    opts.graph.flow_denominator = flow_cvar >= 3 ? 4u : flow_cvar >= 2 ? 2u : 1u;
+    opts.translation.glsl_version = 450;
+    opts.translation.unformatted_storage_image_format = ::lsfg::spirv::ImageFormat::rgba8;
+
+    ::lsfg::prepare::Result res;
+    const auto rc = ::lsfg::prepare::run(
+        dll_bytes, opts, res,
+        [](const ::lsfg::prepare::ModuleReport &rep) {
+          const int d = g_prep.done.fetch_add(1, std::memory_order_relaxed) + 1;
+          REXLOG_INFO("[lsfg] compiled {}/{} {} (id={} dksh={}B regs={} scratch={})",
+                      d, g_prep.total.load(std::memory_order_relaxed),
+                      rep.name, rep.resource_id, rep.dksh_bytes, rep.registers, rep.scratch_bytes);
+        });
+    if (!::lsfg::succeeded(rc)) {
+      std::lock_guard lock(g_prep.mutex);
+      g_prep.error = std::string(::lsfg::error_name(rc));
+      g_prep.status.store(int(PrepStatus::kError), std::memory_order_release);
+      REXLOG_WARN("[lsfg] prepare failed: {}", g_prep.error);
+      continue;
+    }
+
+    const auto wrc = ::lsfg::cache::write(write_dir, res.contents);
+    fsdevCommitDevice("sdmc");
+    if (!::lsfg::succeeded(wrc)) {
+      std::lock_guard lock(g_prep.mutex);
+      g_prep.error = "cache write: " + std::string(::lsfg::error_name(wrc));
+      g_prep.status.store(int(PrepStatus::kError), std::memory_order_release);
+      REXLOG_WARN("[lsfg] cache write failed: {} ({})", g_prep.error, write_dir);
+      continue;
+    }
+    REXLOG_INFO("[lsfg] compile OK in {:.2f} s: {} modules written to {}",
+                double(NowNs() - t0) / 1e9, res.modules.size(), write_dir);
+    g_prep.status.store(int(PrepStatus::kReady), std::memory_order_release);
+    g_prep.generation.fetch_add(1, std::memory_order_release);
+  }
+}
 
 void Blit(DkCmdBuf cmd, const DkImage &src, uint32_t sw, uint32_t sh, const DkImage &dst, uint32_t dw, uint32_t dh) {
   DkImageView sv, dv;
@@ -605,11 +807,12 @@ void PresentWorker() {
     plume::Deko3DSwapChain *swap = st.swap;
     const uint32_t k = job.k;
     const uint32_t w = swap->width, h = swap->height;
-    dkCmdBufClear(st.present_cmd);
-    dkCmdBufAddMemory(st.present_cmd, st.present_commands->block, k * 64 * 1024, 64 * 1024);
     dkQueueWaitFence(st.present_queue, &st.ready[k]);
-    const auto show = [&](const DkImage &from, int interval, bool generated) {
+    const auto show = [&](const DkImage &from, uint32_t sub, int interval, bool generated) {
       const int target = dkQueueAcquireImage(st.present_queue, swap->swapchain);  // none held: waits for a free one
+      dkCmdBufClear(st.present_cmd);
+      // Separate 64 KB command memory slice per (slot, gen/real) prevents GPU overwrite hazard.
+      dkCmdBufAddMemory(st.present_cmd, st.present_commands->block, (k * 2u + sub) * 64u * 1024u, 64u * 1024u);
       dkCmdBufBarrier(st.present_cmd, DkBarrier_Full, DkInvalidateFlags_Image);
       Copy(st.present_cmd, from, swap->textures[uint32_t(target)]->image, w, h);
       dkCmdBufBarrier(st.present_cmd, DkBarrier_Full, DkInvalidateFlags_Image);
@@ -619,12 +822,31 @@ void PresentWorker() {
         st.interval_now = interval;
       }
       dkQueuePresentImage(st.present_queue, swap->swapchain, target);
+      dkQueueFlush(st.present_queue);
+      // Rolling 0.5 s FPS window for Fps.h overlay (shown + real while generated frames are active).
+      static uint64_t fps_start = 0;
+      static uint32_t fps_gens = 0, fps_reals = 0;
       // colosia-nx's [lsfg pace] (v169): the images really presented, the interval before each (acquire returns as
       // the display frees an image: the cadence the eye sees), every 10 s.
       static uint64_t last = 0, start = 0;
       static uint32_t gens = 0, reals = 0, over25 = 0;
       static double sum_gen = 0, sum_real = 0, worst = 0;
       const uint64_t t = NowNs();
+      if (!fps_start)
+        fps_start = t;
+      (generated ? fps_gens : fps_reals) += 1;
+      if (t - fps_start >= 500000000ull) {
+        const double fsec = double(t - fps_start) / 1e9;
+        if (fps_gens > 0) {
+          g_shown_fps.store(float(double(fps_gens + fps_reals) / fsec), std::memory_order_relaxed);
+          g_real_fps.store(float(double(fps_reals) / fsec), std::memory_order_relaxed);
+        } else {
+          g_shown_fps.store(0.0f, std::memory_order_relaxed);
+          g_real_fps.store(0.0f, std::memory_order_relaxed);
+        }
+        fps_start = t;
+        fps_gens = fps_reals = 0;
+      }
       if (last) {
         const double ms = double(t - last) / 1e6;
         (generated ? sum_gen : sum_real) += ms;
@@ -647,7 +869,7 @@ void PresentWorker() {
       }
     };
     for (uint32_t g = 0; g < job.gens; ++g) {
-      show(st.disp_gen[k][g]->image, job.interval_gen, true);
+      show(st.disp_gen[k][g]->image, 0u, job.interval_gen, true);
       // prototype-nx (2026-12-05, the user: "the fps stop doubling under 30"): under 30 real the half interval falls
       // between two refreshes and the swap interval rounds it down to one, so the generated frame stayed 16.7 ms and the
       // real one the rest (22 real: 16.7 + 28.8 ms, which reads as 22, not 44). The next image waits here until its
@@ -657,7 +879,7 @@ void PresentWorker() {
       while (NowNs() < until)
         svcSleepThread(int64_t(std::min<uint64_t>(until - NowNs(), 1000000)));
     }
-    show(st.disp_real[k]->image, job.interval_real, false);
+    show(st.disp_real[k]->image, 1u, job.interval_real, false);
     if (job.hold) {  // r111: the real image its share too, so the slots' backpressure holds the game at 25 / 20
       const uint64_t until = NowNs() + uint64_t(std::max(0.0, job.step_ns - 2e6));
       while (NowNs() < until)
@@ -690,7 +912,7 @@ void EnsurePresentThread(DkDevice dev) {
   DkCmdBufMaker m;
   dkCmdBufMakerDefaults(&m, dev);
   st.present_cmd = dkCmdBufCreate(&m);
-  st.present_commands = std::make_unique<Block>(dev, 2 * 64 * 1024, DkMemBlockFlags_CpuUncached | DkMemBlockFlags_GpuCached);
+  st.present_commands = std::make_unique<Block>(dev, 2 * 2 * 64 * 1024, DkMemBlockFlags_CpuUncached | DkMemBlockFlags_GpuCached);
   // The engine's own thread maker (std::thread's detach threw here: run94's crash, 2345-0104).
   banjo::renut_gpu::StartLongLivedThread(&PresentWorker, 64 * 1024);
 }
@@ -706,6 +928,8 @@ uint32_t Planned(bool, uint32_t swap_images) {
   }
   if (mode <= 0 || blur::g_renut_game_menu_open.load(std::memory_order_relaxed)) {
     g_renut_lsfg_hold_fps.store(0, std::memory_order_relaxed);  // port 742
+    g_shown_fps.store(0.0f, std::memory_order_relaxed);
+    g_real_fps.store(0.0f, std::memory_order_relaxed);
     return 0;
   }
   // pgr4-nx (2026-12-11, the user: "Make framegen apply when its turnes on in the settings it will be off by default and
@@ -751,7 +975,80 @@ void Drain() {
   if (st.gen)
     st.gen->Reset();
   st.last_ns = 0;
+  g_shown_fps.store(0.0f, std::memory_order_relaxed);
+  g_real_fps.store(0.0f, std::memory_order_relaxed);
 }
+
+void KickPrepareIfNeeded() {
+  const int mode = REXCVAR_GET(renut_lsfg_mode);
+  const bool perf = REXCVAR_GET(renut_lsfg_performance);
+  if (CacheExists(perf)) {
+    std::lock_guard lock(g_prep.mutex);
+    if (g_prep.status.load(std::memory_order_acquire) != int(PrepStatus::kCompiling)) {
+      const bool was_ready = g_prep.status.load(std::memory_order_acquire) == int(PrepStatus::kReady);
+      g_prep.status.store(int(PrepStatus::kReady), std::memory_order_release);
+      if (!was_ready)
+        g_prep.generation.fetch_add(1, std::memory_order_release);
+    }
+    return;
+  }
+  std::string dll_path, write_dir;
+  if (!FindDllAndWriteDir(perf, dll_path, write_dir)) {
+    if (g_prep.status.load(std::memory_order_acquire) != int(PrepStatus::kCompiling))
+      g_prep.status.store(int(PrepStatus::kNoDll), std::memory_order_release);
+    return;
+  }
+  if (mode <= 0) {
+    if (g_prep.status.load(std::memory_order_acquire) != int(PrepStatus::kCompiling))
+      g_prep.status.store(int(PrepStatus::kReadyDll), std::memory_order_release);
+    return;
+  }
+  bool need_start = false;
+  {
+    std::lock_guard lock(g_prep.mutex);
+    g_prep.want_perf = perf;
+    g_prep.pending = true;
+    if (!g_prep.thread_started) {
+      g_prep.thread_started = true;
+      need_start = true;
+    }
+    g_prep.status.store(int(PrepStatus::kCompiling), std::memory_order_release);
+  }
+  if (need_start)
+    banjo::renut_gpu::StartLongLivedThread(&PrepareWorker, 1024 * 1024, true);
+  g_prep.cv.notify_all();
+}
+
+std::string StatusText() {
+  const auto st = PrepStatus(g_prep.status.load(std::memory_order_acquire));
+  const bool perf = REXCVAR_GET(renut_lsfg_performance);
+  const int mode = REXCVAR_GET(renut_lsfg_mode);
+  if (st == PrepStatus::kCompiling) {
+    return "LSFG status: Compiling shaders (" + std::to_string(g_prep.done.load(std::memory_order_relaxed)) +
+           "/" + std::to_string(g_prep.total.load(std::memory_order_relaxed)) +
+           ")... keep this menu open for fastest compile";
+  }
+  if (st == PrepStatus::kError) {
+    std::lock_guard lock(g_prep.mutex);
+    return "LSFG status: Compile error - " + (g_prep.error.empty() ? std::string("check log") : g_prep.error);
+  }
+  if (st == PrepStatus::kReady) {
+    const float shown = g_shown_fps.load(std::memory_order_relaxed);
+    if (mode > 0 && Active() && shown > 0.5f) {
+      char buf[96];
+      std::snprintf(buf, sizeof(buf), "LSFG status: Active (%.0f fps / %.0f real)",
+                    shown, g_real_fps.load(std::memory_order_relaxed));
+      return buf;
+    }
+    return std::string("LSFG status: Shader cache ready (") + (perf ? "Performance)" : "Quality)");
+  }
+  if (st == PrepStatus::kReadyDll)
+    return "LSFG status: Lossless.dll found - select 30/25/20 x2 to compile shaders on Switch";
+  return "LSFG status: Lossless.dll not found (place in sdmc:/config/lsfg/Lossless.dll or lsfg/Lossless.dll)";
+}
+
+float ShownFps() { return g_shown_fps.load(std::memory_order_relaxed); }
+float RealFps() { return g_real_fps.load(std::memory_order_relaxed); }
 
 void SubmitFrame(plume::Deko3DSwapChain *swap, const DkImage &real) {
   State &st = g_state;
@@ -789,7 +1086,10 @@ void SubmitFrame(plume::Deko3DSwapChain *swap, const DkImage &real) {
   }
 
   // The generator for this output.
-  const uint32_t max_h = uint32_t(REXCVAR_GET(renut_lsfg_max_height));
+  const bool docked = banjo::renut_gpu::ConsoleModeDocked();
+  const uint32_t max_h = uint32_t(docked ? REXCVAR_GET(renut_lsfg_max_height)
+                                         : std::min(REXCVAR_GET(renut_lsfg_max_height),
+                                                    REXCVAR_GET(renut_lsfg_height_handheld)));
   uint32_t gw = ow, gh = oh;
   if (gh > max_h) {
     gw = (ow * max_h / oh) & ~1u;
@@ -800,6 +1100,11 @@ void SubmitFrame(plume::Deko3DSwapChain *swap, const DkImage &real) {
   // The menu's mode at this frame: 1 or 2 generated frames per real one (the menu changes it at once).
   const uint32_t gens_wanted = 1u;  // x2 only (x3 removed 2026-12-08)
   const uint32_t key = (gw << 18) ^ (gh << 4) ^ (perf ? 2u : 0u) ^ (flow << 24) ^ gens_wanted;
+  const uint64_t prep_gen = g_prep.generation.load(std::memory_order_acquire);
+  if (prep_gen != st.last_prep_gen) {
+    st.failed_key = 0;
+    st.last_prep_gen = prep_gen;
+  }
   if (st.gen && (st.gen->width() != gw || st.gen->height() != gh || st.gen->performance() != perf ||
                  st.gen->flow() != (flow >= 3 ? 4u : flow >= 2 ? 2u : 1u) || st.gen->GeneratedCount() != gens_wanted)) {
     dkQueueWaitIdle(queue);
@@ -807,10 +1112,14 @@ void SubmitFrame(plume::Deko3DSwapChain *swap, const DkImage &real) {
   }
   if (!st.gen && st.failed_key != key) {
     try {
-      st.gen = std::make_unique<FrameGen>(dev, gw, gh, flow, perf, gens_wanted);
+      st.gen = std::make_unique<FrameGen>(dev, gw, gh, flow, perf, gens_wanted,
+                                          swap->device ? swap->device->perWarpScratch : 0u);
     } catch (const std::exception &e) {
       st.failed_key = key;
-      REXLOG_WARN("[lsfg] unavailable: {} (real frames only)", e.what());
+      const std::string msg = e.what();
+      REXLOG_WARN("[lsfg] unavailable: {} (real frames only)", msg);
+      if (msg.rfind("shader cache not readable", 0) == 0)
+        KickPrepareIfNeeded();
     }
   }
 

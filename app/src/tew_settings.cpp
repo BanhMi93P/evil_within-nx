@@ -288,11 +288,10 @@ void RegisterGameMenuRows() {
       }
     }
 
-    // Remove dynamic resolution / SMAA / LSFG / 4-core rows that aren't used or could confuse TEW users.
+    // Remove dynamic resolution / SMAA / 4-core rows that aren't used or could confuse TEW users.
     std::erase_if(s, [](const blur::GameMenuDialog::Setting& x) {
       return x.key == "banjo_renut_dynamic_resolution_handheld" ||
              x.key == "banjo_renut_dynamic_resolution_docked" ||
-             x.key == "renut_lsfg_mode" || x.key == "renut_lsfg_performance" ||
              x.key == "four_core_mode" ||
              x.key == "msaa_level" || x.key == "msaa_level_handheld" || x.key == "msaa_level_docked" ||
              x.key == "banjo_renut_smaa" || x.key == "banjo_renut_smaa_handheld" ||
