@@ -13,7 +13,7 @@ Extract the release archive to sdmc:/ so files live at:
 
   sdmc:/switch/evil_within-nx/evil_within-nx.nro   Main program
   sdmc:/switch/evil_within-nx/evil_within-nx.toml  Settings (logs/profiling OFF)
-  sdmc:/switch/evil_within-nx/deko3d_shaders.bin   42,439 precompiled shaders
+  sdmc:/switch/evil_within-nx/deko3d_shaders.bin   48,729 precompiled shaders
   sdmc:/switch/evil_within-nx/game/                Your extracted TEW ISO files
                                                    (default.xex, base/, etc.;
                                                    game_root/ also supported)
@@ -37,3 +37,7 @@ In-Game Menu & Controls
   Lantern Shadow, Film Grain, LOD, Foliage, Props, VFX, Decals, Glare, LPP Blur,
   MegaTex Speed).
 - Letterbox bars are controlled via the game's built-in Options menu.
+- Optional LSFG frame generation: place your own Lossless.dll in
+  sdmc:/config/lsfg/Lossless.dll or sdmc:/switch/evil_within-nx/lsfg/Lossless.dll,
+  then enable Frame generation (LSFG) inside (+) + (-) -> Settings.
+  Shaders compile automatically on Switch on first enable.

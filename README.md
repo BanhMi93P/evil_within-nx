@@ -105,9 +105,9 @@ Use the tables below to verify that your release files and Xbox 360 inputs match
 
 | File | Size | SHA-256 | MD5 |
 | --- | --- | --- | --- |
-| `evil_within-nx-v1.0.0.zip` | `158,508,727 B` (`151.17 MiB`) | `25f81011f9f61b67550ee8a038c2d616eb9368974a73cef6d2a2fdd0b58be4a8` | `bd606b38e71703be6a230f9f50124b32` |
-| `evil_within-nx.nro` (`PGO+LTO Release`) | `122,412,771 B` (`116.74 MiB`) | `501b3b5281ad1ef2b3179306842300d61eec81748f362b5ec84ecd3f7318e721` | `2e501a18cc49b5629ac6635195f1edb8` |
-| `evil_within-nx.toml` (release defaults, logs OFF) | `2,704 B` | `158d4ab488f2efd539a5d3ac1e8efff64151b24341074af5673db06c700dc730` | `940cfc1f8f6e0153f47d3e046838e11c` |
+| `evil_within-nx-v1.1.0.zip` | `160,011,425 B` (`152.60 MiB`) | `0f3092e985eedaaa7aa836fe8d368e3cac34e7693a286687f68912da830127e9` | `c1b6dba9ed79b69f081dbdd44ca1105c` |
+| `evil_within-nx.nro` (`PGO+LTO Release`) | `123,371,235 B` (`117.66 MiB`) | `ffb51dad53b7a5741927e23a662a6a27bb34a828e5c488d89e0a884124929349` | `ecb5a88b763ee2948977240feb211ddd` |
+| `evil_within-nx.toml` (release defaults, logs OFF) | `2,994 B` | `f0c51db079da63124209f3a75654abd6ff2be6ff150eaead997eea51ce023dc9` | `12f443a531aeb7bd6eef1fc52276ba01` |
 | `deko3d_shaders.bin` (`48,729` Maxwell DKSH variants) | `288,772,676 B` (`275.40 MiB`) | `9886c73a55e05dd06004f921b2fcfc8e7d4cd641b14fc330b1c13f7fc26052c7` | `0f66b277fae8845de0e38fcc857628af` |
 
 </div>
@@ -218,7 +218,7 @@ Higher CPU/GPU/RAM clocks on Switch typically require **Nintendo Switch OC Suite
 
 ## How It Works
 
-- **Static Recompilation + PGO + LTO (`ultimate-795`):** [ReXGlue](https://github.com/rexglue/rexglue-sdk) statically recompiles **The Evil Within TU5** PowerPC code into ARM64 C++ paired with **`1,865`** register-localized hot functions (`SASRT_HOT_IN_PLACE=ON`), Profile-Guided Optimization (**753 `.gcda` files**, verified **0 missing / 0 mismatched** functions across `1,661` renderer functions), and **12-job ARM64 LTO**.
+- **Static Recompilation + PGO + LTO (`ultimate-795`):** [ReXGlue](https://github.com/rexglue/rexglue-sdk) statically recompiles **The Evil Within TU5** PowerPC code into ARM64 C++ paired with **`1,865`** register-localized hot functions (`SASRT_HOT_IN_PLACE=ON`), Profile-Guided Optimization (**756 `.gcda` files** built with `devkitA64 r30` GCC `16.1.0` + `libnx 4.12.0`, verified **0 missing / 0 mismatched** across `1,910` renderer/LSFG functions), and **12-job ARM64 LTO**.
 - **Hand-Written Native Audio/Core Hooks:** `XAudio` / `XMA` threads promoted onto Core `3` (`banjo_system_core_xma = true`), with clean native audio resampling preventing crackle under load.
 - **MegaTexture & Lighting Fixes:** Fixed `R5G6B5` virtual page table decoding, dirty-row texture uploads for MegaTexture tiles, signed Xenos loop constant count handling (fixing 4x darkness & volumetric lighting), and guarded 256-byte fetch-lead boundary checks on triple-buffered `idJointBuffer` skinning draws.
 - **Zero-Stall Shader Cache:** `610` Xbox 360 shaders translated offline + **`48,729`** precompiled Maxwell DKSH variants bundled in `deko3d_shaders.bin` (eliminating runtime `uam` shader compile stalls across `720p`, `600p`, and `540p`).
